@@ -95,6 +95,19 @@ object ApiCompatExtra {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) bundle.getParcelable(key, clazz)
         else bundle.getParcelable<android.os.Parcelable>(key) as T?
 
+    /**
+     * Bundle.getParcelableArrayList(key, Class) 是 API 33（TIRAMISU）才有的类型化重载。
+     * 安卓 12（31/32）只有已废弃的单参版本，直接调类型化版会 NoSuchMethodError 崩溃。
+     */
+    @Suppress("DEPRECATION", "UNCHECKED_CAST")
+    fun <T : android.os.Parcelable> getParcelableArrayList(
+        bundle: android.os.Bundle,
+        key: String,
+        clazz: Class<T>,
+    ): ArrayList<T>? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) bundle.getParcelableArrayList(key, clazz)
+        else bundle.getParcelableArrayList<T>(key)
+
     /** 安卓 12 没有逐窗口截图（takeScreenshotOfWindow 是 34），截图一律走 root screencap。 */
     val supportsWindowScreenshot: Boolean
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
