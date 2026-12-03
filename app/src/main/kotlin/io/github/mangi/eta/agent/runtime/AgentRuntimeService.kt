@@ -1155,7 +1155,7 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
                 }
             }
         val options = ActivityOptions.makeBasic().apply {
-            pendingIntentBackgroundActivityStartMode = conversationHandoffStartMode()
+            if (android.os.Build.VERSION.SDK_INT >= 34) pendingIntentBackgroundActivityStartMode = conversationHandoffStartMode()
         }
         val launched = runCatching {
             PendingIntent.getActivity(

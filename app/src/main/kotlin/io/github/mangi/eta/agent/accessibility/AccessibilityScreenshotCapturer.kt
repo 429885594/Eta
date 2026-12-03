@@ -1,5 +1,7 @@
 package io.github.mangi.eta.agent.accessibility
 
+import io.github.mangi.eta.compat.ApiCompatExtra
+
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.graphics.Bitmap
@@ -87,7 +89,7 @@ internal class AccessibilityScreenshotCapturer(
                 runCatching { onWindowsSubmitted?.invoke() }
             }
         }
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+        if (Looper.myLooper() == Looper.getMainLooper() || !ApiCompatExtra.supportsWindowScreenshot) {
             return AgentAccessibilityService.ScreenshotCaptureResult.unavailable().also { signalWindowsSubmitted() }
         }
         val startedAt = SystemClock.elapsedRealtime()

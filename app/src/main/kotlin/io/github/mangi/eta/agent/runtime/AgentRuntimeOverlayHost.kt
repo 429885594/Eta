@@ -1,5 +1,7 @@
 package io.github.mangi.eta.agent.runtime
 
+import io.github.mangi.eta.compat.ApiCompatExtra
+
 import android.content.Context
 import android.graphics.PixelFormat
 import android.graphics.Point
@@ -391,6 +393,8 @@ internal class AgentRuntimeOverlayHost(
      */
     private fun registerResultCardBack(view: View) {
         unregisterResultCardBack()
+        // 安卓 12 没有 OnBackInvokedDispatcher：返回键不会关闭结果卡片，点卡片关闭按钮即可。
+        if (!ApiCompatExtra.supportsBackInvoked) return
         val dispatcher = view.findOnBackInvokedDispatcher() ?: run {
             AndroidAgentLogger.warn("Agent runtime result card back dispatcher unavailable")
             return
@@ -402,6 +406,7 @@ internal class AgentRuntimeOverlayHost(
     }
 
     private fun unregisterResultCardBack() {
+        if (!ApiCompatExtra.supportsBackInvoked) return
         val (dispatcher, callback) = resultCardBack ?: return
         resultCardBack = null
         runCatching { dispatcher.unregisterOnBackInvokedCallback(callback) }

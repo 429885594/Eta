@@ -1,5 +1,7 @@
 package io.github.mangi.eta.agent.accessibility
 
+import io.github.mangi.eta.compat.ApiCompat
+
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.ClipData
@@ -963,7 +965,7 @@ class AgentAccessibilityService : AccessibilityService() {
         val temporaryLabel = "$CLIP_LABEL:${CLIP_IDS.incrementAndGet()}"
         val temporaryClip = ClipData.newPlainText(temporaryLabel, text).apply {
             description.extras = PersistableBundle().apply {
-                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                putBoolean(ApiCompat.EXTRA_IS_SENSITIVE_COMPAT, true)
             }
         }
         val copied = runCatching { clipboard.setPrimaryClip(temporaryClip) }.isSuccess

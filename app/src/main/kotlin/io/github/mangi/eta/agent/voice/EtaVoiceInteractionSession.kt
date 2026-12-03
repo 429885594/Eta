@@ -1,5 +1,7 @@
 package io.github.mangi.eta.agent.voice
 
+import io.github.mangi.eta.compat.ApiCompat
+
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -31,10 +33,10 @@ internal class EtaVoiceInteractionSession(context: Context) : VoiceInteractionSe
     override fun onCreate() {
         super.onCreate()
         setUiEnabled(false)
-        context.registerReceiver(
+        ApiCompat.registerNotExported(
+            context,
             controlReceiver,
             IntentFilter(ACTION_HIDE_FOR_FOREGROUND_OPERATION),
-            Context.RECEIVER_NOT_EXPORTED,
         )
     }
 

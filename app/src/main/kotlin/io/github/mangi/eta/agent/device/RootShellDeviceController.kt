@@ -1,5 +1,7 @@
 package io.github.mangi.eta.agent.device
 
+import io.github.mangi.eta.compat.ApiCompatExtra
+
 import io.github.mangi.eta.agent.accessibility.AgentAccessibilityService
 import io.github.mangi.eta.agent.media.AgentImageCodec
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
@@ -937,7 +939,8 @@ internal class RootShellDeviceController(
         if (
             !rootAvailable() ||
             !ScreenshotOutcomePolicy.mayFallbackToRoot(
-                excludedPackagesPresent = excludedPackages.isNotEmpty(),
+                // 安卓 12 无法逐窗口剔除浮窗，只能整屏 screencap；Eta 浮窗可能出现在截图里。
+                excludedPackagesPresent = excludedPackages.isNotEmpty() && ApiCompatExtra.supportsWindowScreenshot,
                 criticalWindowMissing = false,
             )
         ) {
@@ -952,7 +955,7 @@ internal class RootShellDeviceController(
             "Agent device action=capture_screenshot outcome=fallback source=root"
         }
         // 无需排除入口窗口时才回退 root screencap；否则宁可返回无图，也不把错误浮窗交给模型。
-        val result = runSuBytes("screencap -p", timeoutSeconds = 8)
+        val result = runSuBytes(if (displayId == Display.DEFAULT_DISPLAY) "screencap -p" else "screencap -d $displayId -p", timeoutSeconds = 8)
         if (result.exitCode != 0 || result.output.isEmpty()) {
             logger.warn(
                 "Agent device action=capture_screenshot outcome=failed source=root " +

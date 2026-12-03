@@ -1,5 +1,7 @@
 package io.github.mangi.eta.agent.tool.device
 
+import io.github.mangi.eta.compat.ApiCompat
+
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -307,10 +309,7 @@ internal class AppLaunchTools(
         val context = requireContext()
         val packageManager = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val resolveInfos = packageManager.queryIntentActivities(
-            intent,
-            PackageManager.ResolveInfoFlags.of(0L),
-        )
+        val resolveInfos = ApiCompat.queryIntentActivities(packageManager, intent, 0)
         val apps = linkedMapOf<String, AppInfo>()
         resolveInfos.forEach { resolveInfo ->
             val activityInfo = resolveInfo.activityInfo ?: return@forEach

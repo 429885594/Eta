@@ -1,5 +1,7 @@
 package io.github.mangi.eta.agent.voice
 
+import io.github.mangi.eta.compat.ApiCompatExtra
+
 import io.github.mangi.eta.data.model.TtsProvider
 import io.github.mangi.eta.data.model.SpeechSettings
 import io.github.mangi.eta.data.repository.SpeechSettingsRepository
@@ -469,6 +471,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
 
     private fun registerSystemBackCallback(view: View) {
         unregisterSystemBackCallback()
+        if (!ApiCompatExtra.supportsBackInvoked) return
         val dispatcher = view.findOnBackInvokedDispatcher()
         if (dispatcher == null) {
             AndroidAgentLogger.warn("Eta assistant overlay back dispatcher unavailable")
@@ -484,6 +487,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
     }
 
     private fun unregisterSystemBackCallback() {
+        if (!ApiCompatExtra.supportsBackInvoked) return
         val dispatcher = backInvokedDispatcher
         val callback = backInvokedCallback
         backInvokedDispatcher = null
@@ -851,7 +855,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
             )
         val creatorOptions = ActivityOptions.makeBasic().apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                pendingIntentCreatorBackgroundActivityStartMode = conversationHandoffStartMode()
+                if (android.os.Build.VERSION.SDK_INT >= 34) pendingIntentCreatorBackgroundActivityStartMode = conversationHandoffStartMode()
             }
         }
         val pendingIntent = PendingIntent.getActivity(
@@ -862,7 +866,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
             creatorOptions.toBundle(),
         )
         val senderOptions = ActivityOptions.makeBasic().apply {
-            pendingIntentBackgroundActivityStartMode = conversationHandoffStartMode()
+            if (android.os.Build.VERSION.SDK_INT >= 34) pendingIntentBackgroundActivityStartMode = conversationHandoffStartMode()
         }
         runCatching { pendingIntent.send(this, 0, null, null, null, null, senderOptions.toBundle()) }
             .onFailure {

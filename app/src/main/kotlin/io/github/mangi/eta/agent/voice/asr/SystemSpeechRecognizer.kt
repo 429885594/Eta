@@ -1,5 +1,7 @@
 package io.github.mangi.eta.agent.voice.asr
 
+import io.github.mangi.eta.compat.ApiCompat
+
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -28,9 +30,10 @@ internal object SystemSpeechRecognizer {
             context.contentResolver,
             VOICE_RECOGNITION_SERVICE,
         )?.let(ComponentName::unflattenFromString)
-        val services = context.packageManager.queryIntentServices(
+        val services = ApiCompat.queryIntentServices(
+            context.packageManager,
             Intent(RecognitionService.SERVICE_INTERFACE),
-            PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()),
+            PackageManager.MATCH_ALL,
         )
         return selectExternalService(services, context.packageName, configured)
     }

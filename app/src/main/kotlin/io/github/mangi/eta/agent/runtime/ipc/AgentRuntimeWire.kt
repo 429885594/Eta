@@ -1,5 +1,7 @@
 package io.github.mangi.eta.agent.runtime.ipc
 
+import io.github.mangi.eta.compat.ApiCompatExtra
+
 import io.github.mangi.eta.agent.model.AgentContextSnapshot
 import io.github.mangi.eta.agent.model.AssistantScreenContextProjection
 
@@ -401,7 +403,7 @@ internal object AgentRuntimeWire {
         val images = mutableListOf<WireImage>()
         try {
             bundle.getParcelableArrayList(KEY_IMAGES, Bundle::class.java).orEmpty().forEach { image ->
-                val descriptor = image.getParcelable(KEY_IMAGE_FD, ParcelFileDescriptor::class.java)
+                val descriptor = ApiCompatExtra.getParcelable(image, KEY_IMAGE_FD, ParcelFileDescriptor::class.java)
                 val reference = image.getString(KEY_IMAGE_URL)
                     ?: image.getString(KEY_DATA_URL) // 兼容升级前仍内联 data URL 的入口进程。
                 require((reference == null) xor (descriptor == null)) {
@@ -434,7 +436,7 @@ internal object AgentRuntimeWire {
         bundle?.let(AgentWireText::close)
         runCatching {
             bundle?.getParcelableArrayList(KEY_IMAGES, Bundle::class.java).orEmpty().forEach { image ->
-                image.getParcelable(KEY_IMAGE_FD, ParcelFileDescriptor::class.java)?.close()
+                ApiCompatExtra.getParcelable(image, KEY_IMAGE_FD, ParcelFileDescriptor::class.java)?.close()
             }
         }
     }
