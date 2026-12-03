@@ -101,7 +101,10 @@ internal object VirtualDisplaySystemHooks {
                 val result = chain.proceed(args.toTypedArray())
                 if (result is Int && CanvasRoutingPolicy.isVirtualDisplay(result)) {
                     val imeResult = applyDisplayImePolicyHide(result)
-                    if (!imeResult.ok) {
+                    // 旧 ROM 若缺 setDisplayImePolicy，就不做输入法隔离（输入法可能弹在主屏），不拒绝整块虚拟屏。
+                    val imeTolerable = CanvasRoutingPolicy.isLegacyFocusPlatform() &&
+                        imeResult.reason in setOf("SET_POLICY_METHOD_MISSING", "GET_POLICY_METHOD_MISSING")
+                    if (!imeResult.ok && !imeTolerable) {
                         try {
                             releaseInvoker.invoke(chain.thisObject, args[1])
                         } catch (exception: Exception) {
@@ -199,8 +202,9 @@ internal object VirtualDisplaySystemHooks {
                 config.densityDpi,
             ).apply {
                 config.surface?.let(::setSurface)
-                setFlags(config.flags or CanvasRoutingPolicy.TRUSTED_INTERACTIVE_FLAGS)
-                if (config.requestedRefreshRate > 0f) {
+                setFlags(config.flags or CanvasRoutingPolicy.trustedInteractiveFlags())
+                // requestedRefreshRate 是 API 34；12 上读它会 NoSuchMethodError，整段回退会丢掉 TRUSTED。
+                if (android.os.Build.VERSION.SDK_INT >= 34 && config.requestedRefreshRate > 0f) {
                     setRequestedRefreshRate(config.requestedRefreshRate)
                 }
             }.build()

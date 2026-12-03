@@ -663,7 +663,7 @@ internal object VirtualDisplayController {
             densityDpi,
         )
             .setSurface(surface)
-            .setFlags(CanvasRoutingPolicy.TRUSTED_INTERACTIVE_FLAGS)
+            .setFlags(CanvasRoutingPolicy.trustedInteractiveFlags())
             .build()
         dm.createVirtualDisplay(config)
     }.getOrNull()

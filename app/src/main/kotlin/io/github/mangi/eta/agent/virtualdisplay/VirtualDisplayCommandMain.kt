@@ -164,7 +164,9 @@ internal object VirtualDisplayCommandMain {
             exitProcess(1)
         }
         val imePolicyResult = applyDisplayImePolicyHide(displayId)
-        if (!imePolicyResult.ok) {
+        val imeTolerable = CanvasRoutingPolicy.isLegacyFocusPlatform() &&
+            imePolicyResult.reason in setOf("SET_POLICY_METHOD_MISSING", "GET_POLICY_METHOD_MISSING")
+        if (!imePolicyResult.ok && !imeTolerable) {
             releaseRetainedDisplay()
             val errorJson = JSONObject()
                 .put("ok", false)
@@ -365,7 +367,7 @@ internal object VirtualDisplayCommandMain {
             densityDpi,
         )
             .setSurface(surface)
-            .setFlags(CanvasRoutingPolicy.TRUSTED_INTERACTIVE_FLAGS)
+            .setFlags(CanvasRoutingPolicy.trustedInteractiveFlags())
             .build()
         val dmgClass = Class.forName("android.hardware.display.DisplayManagerGlobal")
         val dmg = dmgClass.getMethod("getInstance").invoke(null)

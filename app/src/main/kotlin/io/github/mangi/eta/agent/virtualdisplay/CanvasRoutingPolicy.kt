@@ -57,14 +57,34 @@ internal object CanvasRoutingPolicy {
             FLAG_OWN_FOCUS or
             FLAG_STEAL_TOP_FOCUS_DISABLED
 
-    fun hasRequiredDisplayFlags(flags: Int): Boolean {
-        val required = DISPLAY_FLAG_TRUSTED or DISPLAY_FLAG_OWN_FOCUS or DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED
+    /**
+     * 安卓 12/13 没有 OWN_FOCUS / STEAL_TOP_FOCUS_DISABLED（14 才加入），ALWAYS_UNLOCKED、
+     * TOUCH_FEEDBACK_DISABLED 是 13 才有的。旧系统上只能拿到 TRUSTED，焦点隔离做不到。
+     * sdkInt == 0 是 JVM 单测环境（android.jar 桩），按新系统处理以保持原有断言。
+     */
+    fun isLegacyFocusPlatform(sdkInt: Int = android.os.Build.VERSION.SDK_INT): Boolean =
+        sdkInt in 1..33
+
+    fun trustedInteractiveFlags(sdkInt: Int = android.os.Build.VERSION.SDK_INT): Int = when {
+        sdkInt == 0 || sdkInt >= 34 -> TRUSTED_INTERACTIVE_FLAGS
+        sdkInt >= 33 -> TRUSTED_INTERACTIVE_FLAGS and (FLAG_OWN_FOCUS or FLAG_STEAL_TOP_FOCUS_DISABLED).inv()
+        else -> TRUSTED_INTERACTIVE_FLAGS and
+            (FLAG_OWN_FOCUS or FLAG_STEAL_TOP_FOCUS_DISABLED or FLAG_ALWAYS_UNLOCKED or FLAG_TOUCH_FEEDBACK_DISABLED).inv()
+    }
+
+    fun hasRequiredDisplayFlags(flags: Int, sdkInt: Int = android.os.Build.VERSION.SDK_INT): Boolean {
+        val required = if (isLegacyFocusPlatform(sdkInt)) {
+            DISPLAY_FLAG_TRUSTED
+        } else {
+            DISPLAY_FLAG_TRUSTED or DISPLAY_FLAG_OWN_FOCUS or DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED
+        }
         return flags and required == required
     }
 
     fun missingDisplayFlagsDescription(flags: Int): String {
         val missing = buildList {
             if ((flags and DISPLAY_FLAG_TRUSTED) == 0) add("TRUSTED")
+            if (isLegacyFocusPlatform()) return@buildList
             if ((flags and DISPLAY_FLAG_OWN_FOCUS) == 0) add("OWN_FOCUS")
             if ((flags and DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED) == 0) add("STEAL_TOP_FOCUS_DISABLED")
         }
@@ -150,6 +170,7 @@ internal object CanvasRoutingPolicy {
         "com.huawei.android.launcher",
         "com.sec.android.app.launcher",
         "com.google.android.apps.nexuslauncher",
+        "com.motorola.launcher3",
     )
 
     enum class CanvasTarget(val wireName: String) {
@@ -217,7 +238,12 @@ internal object CanvasRoutingPolicy {
         }
         return when (requested) {
             RequestedDisplay.VIRTUAL -> CanvasLaunchPlan(CanvasTarget.VIRTUAL_DISPLAY, "requested_virtual")
-            RequestedDisplay.AUTO -> CanvasLaunchPlan(CanvasTarget.VIRTUAL_DISPLAY, "auto_virtual")
+            // 旧系统虚拟屏没有独立焦点，后台启动会抢走主屏输入法与焦点：自动模式留在主屏，显式要求才上虚拟屏。
+            RequestedDisplay.AUTO -> if (isLegacyFocusPlatform()) {
+                CanvasLaunchPlan(CanvasTarget.MAIN_DISPLAY, "legacy_no_focus_isolation")
+            } else {
+                CanvasLaunchPlan(CanvasTarget.VIRTUAL_DISPLAY, "auto_virtual")
+            }
             RequestedDisplay.MAIN -> CanvasLaunchPlan(CanvasTarget.MAIN_DISPLAY, "requested_main")
         }
     }
