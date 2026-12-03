@@ -64,11 +64,31 @@ internal object VirtualDisplayController {
     private var lastUiFrameAtElapsedMs: Long = 0L
     private val mutedPackages = linkedSetOf<String>()
 
+    /** 最近一次有人真正使用虚拟屏（Agent 动作 / 截图 / 用户接管）的时间。 */
+    @Volatile
+    private var lastActivityAtElapsedMs: Long = 0L
+    private var idleContext: Context? = null
+    private var idleRootAvailable: () -> Boolean = { RootAccess.isGranted }
+    private var idleWatchdog: Runnable? = null
+
+    /** 节流期间未解码的最新帧；节流窗口结束时补一次解码，保证静止画面下 latestFullBitmap 也是最新的。 */
+    private var pendingImage: Image? = null
+    private var trailingDecode: Runnable? = null
+
+    /** 空闲多久自动释放虚拟屏（无 Agent 动作、未展开、用户未接管）。 */
+    private const val IDLE_RELEASE_MS = 60_000L
+    private const val IDLE_CHECK_INTERVAL_MS = 15_000L
+
+    private fun markActivity() {
+        lastActivityAtElapsedMs = SystemClock.elapsedRealtime()
+    }
+
     fun isBackendAvailable(rootAvailable: Boolean, lsposedAvailable: Boolean): Boolean =
         rootAvailable || lsposedAvailable
 
     fun setStageExpanded(expanded: Boolean) {
         highFrequencyPreview = expanded
+        markActivity()
     }
 
     fun setUserControlling(controlling: Boolean) {
@@ -78,6 +98,7 @@ internal object VirtualDisplayController {
             mutableSnapshots.value = current.copy(userControlling = controlling)
             if (controlling) highFrequencyPreview = true
         }
+        markActivity()
     }
 
     fun currentDisplayId(): Int = synchronized(lock) {
@@ -100,7 +121,10 @@ internal object VirtualDisplayController {
                 val bridge = synchronized(lock) { displayResources?.bridge }
                 if ((bridge == null || bridge.isAlive) && isDisplayUsable(manager, existing.displayId)) {
                     synchronized(lock) {
-                        if (sessionState.isCurrent(existing.token)) return existing.displayId
+                        if (sessionState.isCurrent(existing.token)) {
+                            markActivity()
+                            return existing.displayId
+                        }
                     }
                 }
                 releaseSession(appContext, rootAvailable, existing.token)
@@ -171,7 +195,11 @@ internal object VirtualDisplayController {
                         height = height,
                     )
                     accepted = true
+                    markActivity()
+                    idleContext = appContext
+                    idleRootAvailable = rootAvailable
                 }
+                scheduleIdleWatchdog(handler, token)
                 AndroidAgentLogger.info("Virtual display ready: displayId=$id size=${width}x$height")
                 return id
             } catch (exception: Exception) {
@@ -362,6 +390,7 @@ internal object VirtualDisplayController {
         observedPackage: String,
         rootAvailable: () -> Boolean = { RootAccess.isGranted },
     ) {
+        markActivity()
         val pkg = observedPackage.trim()
         if (pkg.isBlank() || pkg == "android" || pkg == "com.android.systemui" || pkg == context.packageName) return
         val current = synchronized(lock) { mutableSnapshots.value }
@@ -384,6 +413,7 @@ internal object VirtualDisplayController {
         }
     }
     fun captureScreenshotBitmap(waitUpToMs: Long = 450L): Bitmap? {
+        markActivity()
         val deadline = SystemClock.elapsedRealtime() + waitUpToMs.coerceAtLeast(0L)
         while (true) {
             synchronized(lock) {
@@ -404,6 +434,7 @@ internal object VirtualDisplayController {
     }
 
     fun emitTapEffect(x: Int, y: Int, longPress: Boolean = false) {
+        markActivity()
         synchronized(lock) {
             val current = mutableSnapshots.value
             if (!current.active || current.width <= 0 || current.height <= 0) return
@@ -421,6 +452,7 @@ internal object VirtualDisplayController {
     }
 
     fun emitSwipeEffect(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int = 420) {
+        markActivity()
         synchronized(lock) {
             val current = mutableSnapshots.value
             if (!current.active || current.width <= 0 || current.height <= 0) return
@@ -537,6 +569,11 @@ internal object VirtualDisplayController {
             latestFullBitmap?.let { if (!it.isRecycled) it.recycle() }
             latestFullBitmap = null
             lastUiFrameAtElapsedMs = 0L
+            pendingImage?.let { runCatching { it.close() } }
+            pendingImage = null
+            trailingDecode = null
+            idleWatchdog = null
+            idleContext = null
             detached
         }
         if (resources != null) {
@@ -551,11 +588,50 @@ internal object VirtualDisplayController {
             null
         } ?: return
 
-        try {
-            val now = SystemClock.elapsedRealtime()
-            val minIntervalMs = if (highFrequencyPreview) 30L else 160L
-            val shouldUpdateUi = now - lastUiFrameAtElapsedMs >= minIntervalMs || latestFullBitmap == null
+        val now = SystemClock.elapsedRealtime()
+        val minIntervalMs = if (highFrequencyPreview) 30L else 160L
+        val dueAt = lastUiFrameAtElapsedMs + minIntervalMs
+        val needDecodeNow = now >= dueAt || latestFullBitmap == null
+        if (!needDecodeNow) {
+            // 节流窗口内：不做整屏解码（虚拟屏 60fps 时这是主要 CPU 开销），只保留最新一帧，窗口结束补解码一次。
+            val handler = synchronized(lock) {
+                if (sessionState.active == null || displayResources?.reader !== reader) {
+                    runCatching { image.close() }
+                    return
+                }
+                pendingImage?.let { runCatching { it.close() } }
+                pendingImage = image
+                if (trailingDecode == null) displayResources?.frameWorker?.looper?.let { Handler(it) } else null
+            }
+            if (handler != null) {
+                val task = Runnable {
+                    val held = synchronized(lock) {
+                        trailingDecode = null
+                        val p = pendingImage
+                        pendingImage = null
+                        if (displayResources?.reader !== reader) {
+                            p?.let { runCatching { it.close() } }
+                            null
+                        } else {
+                            p
+                        }
+                    }
+                    if (held != null) decodeAndPublish(reader, held, SystemClock.elapsedRealtime())
+                }
+                synchronized(lock) { trailingDecode = task }
+                handler.postDelayed(task, (dueAt - now).coerceAtLeast(1L))
+            }
+            return
+        }
+        synchronized(lock) {
+            pendingImage?.let { runCatching { it.close() } }
+            pendingImage = null
+        }
+        decodeAndPublish(reader, image, now)
+    }
 
+    private fun decodeAndPublish(reader: ImageReader, image: Image, now: Long) {
+        try {
             val bitmap = decodeImageToBitmap(image) ?: return
             var oldBitmap: Bitmap? = null
             synchronized(lock) {
@@ -565,16 +641,14 @@ internal object VirtualDisplayController {
                 }
                 oldBitmap = latestFullBitmap
                 latestFullBitmap = bitmap
-                if (shouldUpdateUi) {
-                    lastUiFrameAtElapsedMs = now
-                    val previewBitmap = createUiPreviewBitmap(bitmap)
-                    val current = mutableSnapshots.value
-                    if (current.active) {
-                        mutableSnapshots.value = current.copy(
-                            frame = previewBitmap.asImageBitmap(),
-                            frameSequence = frameSequenceGenerator.incrementAndGet(),
-                        )
-                    }
+                lastUiFrameAtElapsedMs = now
+                val previewBitmap = createUiPreviewBitmap(bitmap)
+                val current = mutableSnapshots.value
+                if (current.active) {
+                    mutableSnapshots.value = current.copy(
+                        frame = previewBitmap.asImageBitmap(),
+                        frameSequence = frameSequenceGenerator.incrementAndGet(),
+                    )
                 }
             }
             oldBitmap?.let { old ->
@@ -585,6 +659,32 @@ internal object VirtualDisplayController {
         } finally {
             runCatching { image.close() }
         }
+    }
+
+    /**
+     * 空闲看门狗：虚拟屏在 [IDLE_RELEASE_MS] 内无人使用（无 Agent 动作/截图、未展开、用户未接管）就整体释放，
+     * 停掉 60fps 的合成与帧回调。下次 launch_app/open_uri 会按需重建。
+     */
+    private fun scheduleIdleWatchdog(handler: Handler, token: VirtualDisplaySessionState.Token) {
+        val task = object : Runnable {
+            override fun run() {
+                val (ctx, root, idle) = synchronized(lock) {
+                    if (!sessionState.isCurrent(token) || idleWatchdog !== this) return
+                    val snap = mutableSnapshots.value
+                    val busy = snap.userControlling || snap.materializingToMain || highFrequencyPreview
+                    val idleFor = SystemClock.elapsedRealtime() - lastActivityAtElapsedMs
+                    Triple(idleContext, idleRootAvailable, !busy && idleFor >= IDLE_RELEASE_MS)
+                }
+                if (idle) {
+                    AndroidAgentLogger.info("Virtual display idle release: no activity for ${IDLE_RELEASE_MS}ms")
+                    releaseSession(ctx, root, token)
+                } else {
+                    handler.postDelayed(this, IDLE_CHECK_INTERVAL_MS)
+                }
+            }
+        }
+        synchronized(lock) { idleWatchdog = task }
+        handler.postDelayed(task, IDLE_CHECK_INTERVAL_MS)
     }
 
     private fun decodeImageToBitmap(image: Image): Bitmap? {
