@@ -699,7 +699,8 @@ internal class RootShellDeviceController(
                     .put("attempts", attempts)
                     .toString()
             }
-            if (!isVirtual) {
+            // 无障碍能读到前台包名时不再每 350ms fork 一次 su 跑 dumpsys window。
+            if (!isVirtual && (service == null || lastPackage.isEmpty())) {
                 val focus = focusedWindow()
                 if (focus.optString("package") == target) {
                     return JSONObject()
@@ -936,6 +937,11 @@ internal class RootShellDeviceController(
                 )
             }
         }
+        // 安卓 12/13 没有逐窗口截图（takeScreenshotOfWindow 是 34）：先走无障碍整屏 takeScreenshot（API 30）。
+        // 进程内拿 HardwareBuffer，无 su fork、无整屏 PNG 管道；结果与 root screencap 等价（同样会带上 Eta 浮窗）。
+        if (service != null && !ApiCompatExtra.supportsWindowScreenshot) {
+            legacyAccessibilityScreenshot(service, displayId)?.let { return it }
+        }
         if (
             !rootAvailable() ||
             !ScreenshotOutcomePolicy.mayFallbackToRoot(
@@ -981,6 +987,42 @@ internal class RootShellDeviceController(
         return ScreenCapture(
             image = image,
             source = "root",
+            complete = true,
+            partial = false,
+            expectedWindows = 1,
+            capturedWindows = 1,
+        )
+    }
+
+    private fun legacyAccessibilityScreenshot(
+        service: AgentAccessibilityService,
+        displayId: Int,
+    ): ScreenCapture? {
+        val startedAt = SystemClock.elapsedRealtime()
+        var result = runCatching { service.captureDisplayScreenshot(displayId) }.getOrNull()
+        if (result?.bitmap == null) {
+            // takeScreenshot 有约 333ms 的最小间隔（ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT），稍等重试一次。
+            try { Thread.sleep(350L) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt(); return null
+            }
+            result = runCatching { service.captureDisplayScreenshot(displayId) }.getOrNull()
+        }
+        val bitmap = result?.bitmap ?: return null
+        val capturedAt = SystemClock.elapsedRealtime()
+        val image = try {
+            runCatching { AgentImageCodec.fromScreenBitmap(bitmap, source = "screen") }.getOrNull()
+        } finally {
+            bitmap.recycle()
+        }
+        if (image == null || image.bytes <= 0) return null
+        logger.debug {
+            "Agent device action=capture_screenshot outcome=completed source=accessibility_display " +
+                "capture_ms=${capturedAt - startedAt} encode_ms=${SystemClock.elapsedRealtime() - capturedAt} " +
+                "image=${image.width}x${image.height} bytes=${image.bytes}"
+        }
+        return ScreenCapture(
+            image = image,
+            source = "accessibility",
             complete = true,
             partial = false,
             expectedWindows = 1,
@@ -1297,6 +1339,16 @@ internal class RootShellDeviceController(
             "swipe" -> 650L
             "input_text" -> 500L
             else -> 250L
+        }
+        // 有无障碍服务时改为事件驱动：界面安静即返回，最长仍为原固定延迟；否则保持原 sleep。
+        val service = AgentAccessibilityService.current()
+        if (service != null) {
+            val minMs = when (tool) {
+                "swipe" -> 200L
+                else -> 80L
+            }
+            service.awaitUiQuiet(minMs = minMs, quietMs = 120L, maxMs = delayMs)
+            return
         }
         Thread.sleep(delayMs)
     }

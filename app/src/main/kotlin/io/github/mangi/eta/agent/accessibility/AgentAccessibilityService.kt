@@ -101,7 +101,12 @@ class AgentAccessibilityService : AccessibilityService() {
         signalWindowChanged()
     }
 
+    /** 最近一次界面相关无障碍事件的时间（elapsedRealtime），供事件驱动的稳定等待使用。 */
+    @Volatile
+    private var lastUiEventAt: Long = 0L
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event != null) lastUiEventAt = android.os.SystemClock.elapsedRealtime()
         when (event?.eventType) {
             AccessibilityEvent.TYPE_WINDOWS_CHANGED,
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
@@ -358,6 +363,31 @@ class AgentAccessibilityService : AccessibilityService() {
             }
         } while (SystemClock.elapsedRealtime() < deadline)
         return false
+    }
+
+    /**
+     * 事件驱动的界面稳定等待：至少等 [minMs]，之后一旦连续 [quietMs] 没有新的界面事件就返回，
+     * 最多等 [maxMs]。替代动作后固定 sleep，界面早稳定就早返回。返回实际等待毫秒数。
+     */
+    fun awaitUiQuiet(minMs: Long, quietMs: Long, maxMs: Long): Long {
+        val start = android.os.SystemClock.elapsedRealtime()
+        val deadline = start + maxMs
+        if (minMs > 0) {
+            try { Thread.sleep(minMs) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt(); return android.os.SystemClock.elapsedRealtime() - start
+            }
+        }
+        while (true) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now >= deadline) break
+            val sinceEvent = now - lastUiEventAt
+            if (sinceEvent >= quietMs) break
+            val waitFor = minOf(quietMs - sinceEvent, deadline - now).coerceAtLeast(10L)
+            try { Thread.sleep(waitFor) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt(); break
+            }
+        }
+        return android.os.SystemClock.elapsedRealtime() - start
     }
 
     private fun signalWindowChanged() {
