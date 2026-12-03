@@ -2,6 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- miuix-blur declares minSdk 33; its RenderEffect/RuntimeShader paths are guarded by
+         isRuntimeShaderSupported() (SDK_INT >= 33) and no-op on API 31/32, so it is safe to
+         run on Android 12. Override the merge so the app's minSdk 31 is honored. -->
+    <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />
+
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.READ_ASSIST_STRUCTURE_SCREEN_CONTENT" />
