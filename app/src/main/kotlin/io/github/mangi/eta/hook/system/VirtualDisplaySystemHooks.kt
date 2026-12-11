@@ -117,6 +117,9 @@ internal object VirtualDisplaySystemHooks {
             }
             val args = chain.args.toTypedArray()
             args[0] = POSITION_BOTTOM
+            hooks.logger.warnThrottled("legacy-focus-no-top", windowMs = 2_000L) {
+                "legacy-focus-no-top fired: TOP->BOTTOM display=${etaDisplayIdOf(chain.args.getOrNull(1))}"
+            }
             chain.proceed(args)
         }
 
@@ -129,7 +132,11 @@ internal object VirtualDisplaySystemHooks {
                 return@intercept chain.proceed()
             }
             try {
-                findFocused.invoke(chain.thisObject)
+                findFocused.invoke(chain.thisObject).also { window ->
+                    hooks.logger.warnThrottled("legacy-focus-own", windowMs = 2_000L) {
+                        "legacy-focus-own fired: display=${etaDisplayIdOf(chain.thisObject)} focus=$window"
+                    }
+                }
             } catch (exception: Exception) {
                 hooks.logger.warn("Eta display focus lookup failed: type=${exception.javaClass.simpleName}")
                 chain.proceed()
