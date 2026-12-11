@@ -39,6 +39,101 @@ internal object VirtualDisplaySystemHooks {
             installDisplayManagerHooks(module, hooks, classLoader)
             installCrossAppLaunchHooks(hooks, classLoader)
             installTaskMoveHooks(hooks, classLoader)
+            if (CanvasRoutingPolicy.isLegacyFocusPlatform()) {
+                installLegacyFocusIsolationHooks(hooks, classLoader)
+            }
+        }
+    }
+
+    private const val WC_CLASS = "com.android.server.wm.WindowContainer"
+    private const val RWC_CLASS = "com.android.server.wm.RootWindowContainer"
+    private const val DC_CLASS = "com.android.server.wm.DisplayContent"
+    private const val POSITION_TOP = Int.MAX_VALUE
+    private const val POSITION_BOTTOM = Int.MIN_VALUE
+
+    /**
+     * Android 12/13 没有 OWN_FOCUS / STEAL_TOP_FOCUS_DISABLED，WMS 只给「最顶层显示」分配焦点
+     * （DisplayContent.findFocusedWindowIfNeeded 在 mPerDisplayFocusEnabled=false 时对非顶层返回 null）。
+     * 这里只对 Eta 自己的虚拟屏模拟 14 的两个 flag：
+     *  1. 永不置顶：RootWindowContainer 把 Eta 屏移到 TOP 的请求改成 BOTTOM，主屏保持 topFocusedDisplay，
+     *     InputDispatcher 的焦点显示、IME 客户端校验（isInputMethodClientFocus 只认顶层）都留在主屏。
+     *  2. 独立焦点：Eta 屏即使不在顶层也计算自己的 mCurrentFocus，带 displayId 的按键注入仍有落点。
+     * 其他显示（投屏等）行为不变。
+     */
+    private fun installLegacyFocusIsolationHooks(hooks: HookRegistrar, classLoader: ClassLoader) {
+        val wcClass = HookSupport.findClassOrNull(classLoader, WC_CLASS)
+        val rwcClass = HookSupport.findClassOrNull(classLoader, RWC_CLASS)
+        val dcClass = HookSupport.findClassOrNull(classLoader, DC_CLASS)
+        if (wcClass == null || rwcClass == null || dcClass == null) {
+            hooks.missing(
+                id = "system.legacy-focus-isolation",
+                description = "WindowContainer/RootWindowContainer/DisplayContent",
+                detail = "未找到 WM 容器类，旧系统焦点隔离不可用",
+            )
+            return
+        }
+        val getDisplayId = HookSupport.findDeclaredMethods(dcClass, makeAccessible = true) { m ->
+            m.name == "getDisplayId" && m.parameterCount == 0 && m.returnType == Int::class.javaPrimitiveType
+        }.firstOrNull()
+        val findFocused = HookSupport.findDeclaredMethods(dcClass, makeAccessible = true) { m ->
+            m.name == "findFocusedWindow" && m.parameterCount == 0
+        }.firstOrNull()
+        val findFocusedIfNeeded = HookSupport.findDeclaredMethods(dcClass, makeAccessible = true) { m ->
+            m.name == "findFocusedWindowIfNeeded" && m.parameterCount == 1 &&
+                m.parameterTypes[0] == Int::class.javaPrimitiveType
+        }.firstOrNull()
+        val positionChildAt = HookSupport.findDeclaredMethods(wcClass, makeAccessible = true) { m ->
+            m.name == "positionChildAt" && m.parameterCount == 3 &&
+                m.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                m.parameterTypes[2] == Boolean::class.javaPrimitiveType
+        }.firstOrNull()
+        if (getDisplayId == null || findFocused == null || findFocusedIfNeeded == null || positionChildAt == null) {
+            hooks.missing(
+                id = "system.legacy-focus-isolation",
+                description = "DisplayContent.findFocusedWindowIfNeeded / WindowContainer.positionChildAt",
+                detail = "ROM 的 WM 方法签名与 AOSP 12 不符，旧系统焦点隔离不可用",
+            )
+            return
+        }
+
+        fun etaDisplayIdOf(obj: Any?): Int? {
+            if (obj == null || !dcClass.isInstance(obj)) return null
+            val id = runCatching { getDisplayId.invoke(obj) as Int }.getOrNull() ?: return null
+            return id.takeIf { it in activeEtaDisplayIds }
+        }
+
+        hooks.intercept(
+            id = "system.legacy-focus-no-top",
+            executable = positionChildAt,
+            description = "RootWindowContainer.positionChildAt(TOP, EtaDisplay) -> BOTTOM",
+        ) { chain ->
+            val self = chain.thisObject
+            if (activeEtaDisplayIds.isEmpty() || self == null || !rwcClass.isInstance(self)) {
+                return@intercept chain.proceed()
+            }
+            val position = chain.args.getOrNull(0) as? Int
+            if (position != POSITION_TOP || etaDisplayIdOf(chain.args.getOrNull(1)) == null) {
+                return@intercept chain.proceed()
+            }
+            val args = chain.args.toTypedArray()
+            args[0] = POSITION_BOTTOM
+            chain.proceed(args)
+        }
+
+        hooks.intercept(
+            id = "system.legacy-focus-own",
+            executable = findFocusedIfNeeded,
+            description = "DisplayContent.findFocusedWindowIfNeeded (Eta display keeps own focus)",
+        ) { chain ->
+            if (activeEtaDisplayIds.isEmpty() || etaDisplayIdOf(chain.thisObject) == null) {
+                return@intercept chain.proceed()
+            }
+            try {
+                findFocused.invoke(chain.thisObject)
+            } catch (exception: Exception) {
+                hooks.logger.warn("Eta display focus lookup failed: type=${exception.javaClass.simpleName}")
+                chain.proceed()
+            }
         }
     }
 
