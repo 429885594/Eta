@@ -153,6 +153,54 @@ class RootShellTerminalControllerTest {
     }
 
     @Test
+    fun execWithUnknownSessionAutoOpensNewSession() {
+        val controller = RootShellTerminalController(NoopLogger, rootAvailable = { false })
+        try {
+            val result = JSONObject(controller.executeTool("terminal", JSONObject()
+                .put("action", "exec").put("command", "printf hi")
+                .put("session_id", "linux-env-check").put("identity", "user")
+                .put("cwd", temporaryFolder.root.path)))
+            assertTrue(result.toString(), result.getBoolean("ok"))
+            assertEquals("hi", result.getString("stdout"))
+            assertTrue(result.getBoolean("session_recreated"))
+            assertEquals("linux-env-check", result.getString("requested_session_id"))
+            val newId = result.getString("session_id")
+            assertTrue(newId.startsWith("term_"))
+            val again = JSONObject(controller.executeTool("terminal", JSONObject()
+                .put("action", "exec").put("command", "printf again").put("session_id", newId)))
+            assertTrue(again.toString(), again.getBoolean("ok"))
+            assertFalse(again.has("session_recreated"))
+        } finally { controller.closeAll() }
+    }
+
+    @Test
+    fun execWithMissingOrNullCommandReturnsInvalidArgument() {
+        val controller = RootShellTerminalController(NoopLogger, rootAvailable = { false })
+        try {
+            listOf<Any?>(null, JSONObject.NULL, "", "   ", 42, JSONObject()).forEach { value ->
+                val args = JSONObject().put("action", "exec").put("identity", "user")
+                if (value != null) args.put("command", value)
+                val result = JSONObject(controller.executeTool("terminal", args))
+                assertFalse(result.toString(), result.optBoolean("ok", false))
+                assertTrue(result.toString(), result.toString().contains("INVALID_ARGUMENT"))
+            }
+        } finally { controller.closeAll() }
+    }
+
+    @Test
+    fun execAcceptsCommandAsStringArray() {
+        val controller = RootShellTerminalController(NoopLogger, rootAvailable = { false })
+        try {
+            val result = JSONObject(controller.executeTool("terminal", JSONObject()
+                .put("action", "exec").put("identity", "user")
+                .put("cwd", temporaryFolder.root.path)
+                .put("command", org.json.JSONArray().put("printf").put("ok"))))
+            assertTrue(result.toString(), result.getBoolean("ok"))
+            assertEquals("ok", result.getString("stdout"))
+        } finally { controller.closeAll() }
+    }
+
+    @Test
     fun longCommandsCanWriteFiles() {
         val controller = RootShellTerminalController(NoopLogger, rootAvailable = { false })
         val content = "a".repeat(20_000)

@@ -64,15 +64,22 @@ internal class RootShellTerminalController(
             cwd = args.optString("cwd").ifBlank { null },
             environment = args.optString("environment", "android"),
         )
-        "exec" -> execInTerminal(
-            command = args.requiredText("command"),
-            cwd = args.optString("cwd").ifBlank { null },
-            timeoutMs = args.optInt("timeout_ms", 30_000),
-            identity = args.optString("identity"),
-            environment = args.optString("environment", "android"),
-            mergeStderr = args.optBoolean("merge_stderr", false),
-            sessionId = args.optString("session_id").ifBlank { null },
-        )
+        "exec" -> {
+            val command = args.commandText()
+            if (command.isBlank()) {
+                errorJson("INVALID_ARGUMENT", "command 缺失或为空：请在 command 字段提供要执行的命令文本")
+            } else {
+                execInTerminal(
+                    command = command,
+                    cwd = args.optString("cwd").ifBlank { null },
+                    timeoutMs = args.optInt("timeout_ms", 30_000),
+                    identity = args.optString("identity"),
+                    environment = args.optString("environment", "android"),
+                    mergeStderr = args.optBoolean("merge_stderr", false),
+                    sessionId = args.optString("session_id").ifBlank { null },
+                )
+            }
+        }
         "close" -> closeTerminal(args.optString("session_id"))
         else -> errorJson("UNSUPPORTED_TERMINAL_ACTION", "terminal action 仅支持 exec/open/close")
     }
@@ -87,8 +94,8 @@ internal class RootShellTerminalController(
                 val identity = normalizeIdentity(args.optString("identity").ifBlank { defaultIdentity(environment) })
                 environmentPreflight(identity, environment)?.let { return it }
                 val cwd = normalizeCwd(args.optString("cwd").ifBlank { null }, environment, identity)
-                val command = args.requiredText("command")
-                if (command.isBlank()) return errorJson("INVALID_ARGUMENT", "command 不能为空")
+                val command = args.commandText()
+                if (command.isBlank()) return errorJson("INVALID_ARGUMENT", "command 缺失或为空：请在 command 字段提供要执行的命令文本")
                 jobs.start(launcher, command, cwd, identity, environment,
                     args.optString("description", "后台命令"), args.optLong("timeout_ms", 600_000))
             }
@@ -102,7 +109,7 @@ internal class RootShellTerminalController(
 
     private fun terminalDaemon(args: JSONObject): String = when (args.optString("action").lowercase()) {
         "start" -> daemonStart(
-            command = args.requiredText("command"),
+            command = args.commandText(),
             cwd = args.optString("cwd").ifBlank { null },
             identity = args.optString("identity"),
             environment = args.optString("environment", "android"),
@@ -190,20 +197,36 @@ internal class RootShellTerminalController(
         mergeStderr: Boolean,
         sessionId: String?,
     ): String {
+        var recreatedFrom: String? = null
         val session = sessionId?.takeIf { it.isNotBlank() }?.let { id ->
-            synchronized(sessions) { sessions[id] }
-                ?: return errorJson("SESSION_NOT_FOUND", "未找到 terminal session：$id")
+            synchronized(sessions) { sessions[id] } ?: run {
+                // 模型常引用从未 open 过、或已关闭的会话名（如 "linux-env-check"）。
+                // 自动以同样 identity/environment 新开一个会话，而不是直接失败。
+                val opened = JSONObject(openSession(identity, cwd, environment))
+                if (!opened.optBoolean("ok")) return opened.toString()
+                val newId = opened.getString("session_id")
+                logger.warn("Agent terminal session $id not found, auto-opened $newId")
+                recreatedFrom = id
+                synchronized(sessions) { sessions[newId] }
+                    ?: return errorJson("SESSION_NOT_FOUND", "未找到 terminal session：$id")
+            }
         }
         val effectiveEnvironment = session?.environment ?: normalizeEnvironment(environment)
         val effectiveIdentity = session?.identity ?: normalizeIdentity(identity.ifBlank { defaultIdentity(effectiveEnvironment) })
         environmentPreflight(effectiveIdentity, effectiveEnvironment, session?.rootfsPath ?: rootfsPathFor(effectiveEnvironment))?.let { return it }
         if (session != null) {
-            return execInSession(
+            val result = execInSession(
                 session = session,
                 command = command,
                 timeoutMs = timeoutMs,
                 mergeStderr = mergeStderr
             )
+            val from = recreatedFrom ?: return result
+            return JSONObject(result)
+                .put("session_recreated", true)
+                .put("requested_session_id", from)
+                .put("note", "会话 $from 不存在，已自动新建 ${session.id}；后续请使用新的 session_id")
+                .toString()
         }
         return runCommand(
             command = command,
@@ -818,4 +841,14 @@ internal class RootShellTerminalController(
         lateinit var waiterThread: Thread
     }
 
+}
+
+/**
+ * 宽松读取 command：字符串直接用；字符串数组按空格拼接；null/对象/缺失返回空串，
+ * 交给调用方返回 INVALID_ARGUMENT。避免 Android org.json 把 JSON null 变成字面量 "null" 去执行。
+ */
+private fun JSONObject.commandText(): String = when (val value = opt("command")) {
+    is String -> value
+    is JSONArray -> (0 until value.length()).mapNotNull { value.opt(it) as? String }.joinToString(" ")
+    else -> ""
 }
