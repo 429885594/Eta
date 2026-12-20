@@ -735,6 +735,8 @@ internal class AgentRuntimeOverlayHost(
 
     private fun registerCapsuleBack(view: View) {
         unregisterCapsuleBack()
+        // 安卓 12 没有 OnBackInvokedDispatcher（API 33）。
+        if (!ApiCompatExtra.supportsBackInvoked) return
         val dispatcher = view.findOnBackInvokedDispatcher() ?: return
         val callback = OnBackInvokedCallback { collapseCapsule() }
         dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback)
@@ -742,6 +744,7 @@ internal class AgentRuntimeOverlayHost(
     }
 
     private fun unregisterCapsuleBack() {
+        if (!ApiCompatExtra.supportsBackInvoked) return
         val (dispatcher, callback) = capsuleBack ?: return
         capsuleBack = null
         try {

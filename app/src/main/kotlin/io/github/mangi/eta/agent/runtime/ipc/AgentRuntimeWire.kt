@@ -479,12 +479,12 @@ internal object AgentRuntimeWire {
 
     private fun duplicateImageDescriptorsForLocalSend(bundle: Bundle): Bundle {
         val copy = Bundle(bundle)
-        val images = bundle.getParcelableArrayList(KEY_IMAGES, Bundle::class.java) ?: return copy
+        val images = ApiCompatExtra.getParcelableArrayList(bundle, KEY_IMAGES, Bundle::class.java) ?: return copy
         val copiedImages = ArrayList<Bundle>(images.size)
         try {
             images.forEach { image ->
                 val imageCopy = Bundle(image)
-                image.getParcelable(KEY_IMAGE_FD, ParcelFileDescriptor::class.java)?.let { fd ->
+                ApiCompatExtra.getParcelable(image, KEY_IMAGE_FD, ParcelFileDescriptor::class.java)?.let { fd ->
                     imageCopy.putParcelable(KEY_IMAGE_FD, fd.dup())
                 }
                 copiedImages += imageCopy
@@ -493,7 +493,7 @@ internal object AgentRuntimeWire {
             return copy
         } catch (throwable: Throwable) {
             copiedImages.forEach { image ->
-                runCatching { image.getParcelable(KEY_IMAGE_FD, ParcelFileDescriptor::class.java)?.close() }
+                runCatching { ApiCompatExtra.getParcelable(image, KEY_IMAGE_FD, ParcelFileDescriptor::class.java)?.close() }
             }
             throw throwable
         }
