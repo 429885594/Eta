@@ -6,6 +6,8 @@ import io.github.mangi.eta.EtaApp
 import io.github.mangi.eta.agent.browser.AgentBrowserSession
 import io.github.mangi.eta.agent.context.PersonalSearchTools
 import io.github.mangi.eta.agent.device.BoundedRootCommandExecutor
+import io.github.mangi.eta.agent.inspect.AppInspectToolCatalog
+import io.github.mangi.eta.agent.inspect.AppInspectToolExecutor
 import io.github.mangi.eta.agent.device.DeviceControlUnavailableException
 import io.github.mangi.eta.agent.device.LocalNetworkPermission
 import io.github.mangi.eta.agent.device.RootAccess
@@ -129,6 +131,12 @@ internal class AgentLocalTools(
         foregroundAction = ::executeForegroundIntent,
     )
     private val imageTools = AgentImageTools(context, rootCommandExecutor, rootAvailable, imageBudgetProvider)
+    private val appInspectTools = AppInspectToolExecutor(
+        context = context,
+        runRootCommand = rootCommandExecutor::execute,
+        rootAvailable = rootAvailable,
+        activeDisplayId = { activeDisplayId },
+    )
     private val webTools = AgentWebTools(
         transport = WebHttpTransport(AgentHttpClient.client),
         localNetworkAccess = { LocalNetworkPermission.accessState(context).name.lowercase(Locale.ROOT) },
@@ -332,6 +340,7 @@ internal class AgentLocalTools(
                 "skills_list_curated" -> textResult(skillTools.listCurated())
                 "skills_inspect_github" -> textResult(skillTools.inspectGitHub(args))
                 "skills_install_from_github" -> textResult(skillTools.installFromGitHub(args))
+                AppInspectToolCatalog.TOOL_NAME -> textResult(appInspectTools.execute(args))
                 else -> textResult(
                     errorResult(
                         code = "UNKNOWN_TOOL",

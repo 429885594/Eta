@@ -133,6 +133,7 @@ import io.github.mangi.eta.ui.screens.terminal.WorkspaceScreen
 import io.github.mangi.eta.ui.screens.imagegen.ImageGenGalleryScreen
 import io.github.mangi.eta.ui.screens.imagegen.ImageGenSettingsScreen
 import io.github.mangi.eta.ui.screens.tools.AgentToolsScreen
+import io.github.mangi.eta.ui.screens.tools.AppInspectSettingsScreen
 import io.github.mangi.eta.ui.screens.tools.WebToolsSettingsScreen
 import io.github.mangi.eta.ui.screens.voice.SpeechOssScreen
 import io.github.mangi.eta.ui.screens.voice.SpeechRecognitionScreen
@@ -653,6 +654,7 @@ fun AgentAppRoot(
                         AgentToolsAction.NavigateBack -> onPop()
                         AgentToolsAction.OpenBrowser -> openConversationBrowser()
                         AgentToolsAction.OpenWebToolsSettings -> onPush(AppRoute.WebToolsSettings)
+                        AgentToolsAction.OpenAppInspectSettings -> onPush(AppRoute.AppInspectSettings)
                         AgentToolsAction.OpenImageGenSettings -> onPush(AppRoute.ImageGenSettings)
                         AgentToolsAction.OpenEnhancements -> onPush(AppRoute.SystemEnhance)
                         AgentToolsAction.OpenPermissions -> onPush(AppRoute.Permissions)
@@ -662,6 +664,9 @@ fun AgentAppRoot(
         }
         secondaryEntry<AppRoute.WebToolsSettings>(swipeDismiss, showTopBarBackButton) {
             WebToolsSettingsScreen(onBack = onPop)
+        }
+        secondaryEntry<AppRoute.AppInspectSettings>(swipeDismiss, showTopBarBackButton) {
+            AppInspectSettingsScreen(onBack = onPop)
         }
         secondaryEntry<AppRoute.ImageGenSettings>(swipeDismiss, showTopBarBackButton) {
             ImageGenSettingsScreen(
@@ -1875,6 +1880,7 @@ internal fun AppRoute.isSettingsDetailRoute(): Boolean = when (this) {
 
     AppRoute.Tools,
     AppRoute.WebToolsSettings,
+    AppRoute.AppInspectSettings,
     AppRoute.ImageGenSettings,
     AppRoute.ImageGenGallery,
     AppRoute.Skills,

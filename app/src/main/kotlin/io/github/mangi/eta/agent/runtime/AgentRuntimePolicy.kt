@@ -17,13 +17,16 @@ internal object AgentRuntimePolicy {
         val deviceDirectTools: Boolean = false,
         val deviceSensitiveReadTools: Boolean = false,
         val deviceSensitiveActionTools: Boolean = false,
+        val appInspectTools: Boolean = false,
+        val appInspectAdvanced: Boolean = false,
         val autoCompaction: Boolean = Prefs.Keys.BOOLEAN_DEFAULTS.getValue(Prefs.Keys.AGENT_AUTO_COMPACTION_ENABLED),
         val subagentTools: Boolean = Prefs.Keys.BOOLEAN_DEFAULTS.getValue(Prefs.Keys.AGENT_SUBAGENT_ENABLED),
         val virtualDisplay: Boolean = Prefs.Keys.BOOLEAN_DEFAULTS.getValue(Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED),
     )
 
-    fun permissions(preferences: SharedPreferences?): Permissions =
-        Permissions(
+    fun permissions(preferences: SharedPreferences?): Permissions {
+        val inspectCfg = io.github.mangi.eta.agent.inspect.AppInspectConfig.fromPreferences(preferences)
+        return Permissions(
             terminalTools = preferences.allowed(Prefs.Keys.AGENT_TERMINAL_TOOLS),
             browserTools = preferences.allowed(Prefs.Keys.AGENT_BROWSER_TOOLS),
             deviceDirectTools = preferences.allowed(Prefs.Keys.AGENT_DEVICE_DIRECT_TOOLS),
@@ -31,10 +34,14 @@ internal object AgentRuntimePolicy {
                 preferences.allowed(Prefs.Keys.AGENT_DEVICE_SENSITIVE_READ_TOOLS),
             deviceSensitiveActionTools =
                 preferences.allowed(Prefs.Keys.AGENT_DEVICE_SENSITIVE_ACTION_TOOLS),
+            appInspectTools = inspectCfg.enabled,
+            appInspectAdvanced = inspectCfg.enabled &&
+                inspectCfg.effectiveTier == io.github.mangi.eta.agent.inspect.AppInspectTier.ADVANCED,
             autoCompaction = preferences.allowed(Prefs.Keys.AGENT_AUTO_COMPACTION_ENABLED),
             subagentTools = preferences.allowed(Prefs.Keys.AGENT_SUBAGENT_ENABLED),
             virtualDisplay = preferences.allowed(Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED),
         )
+    }
 
     fun constrain(
         config: AgentModelClient.ModelConfig,
@@ -50,6 +57,9 @@ internal object AgentRuntimePolicy {
                 config.deviceSensitiveReadTools && permissions.deviceSensitiveReadTools,
             deviceSensitiveActionTools =
                 config.deviceSensitiveActionTools && permissions.deviceSensitiveActionTools,
+            appInspectTools = config.appInspectTools && permissions.appInspectTools,
+            appInspectAdvanced = config.appInspectTools && config.appInspectAdvanced &&
+                permissions.appInspectTools && permissions.appInspectAdvanced,
             thinkingEnabled = thinkingEnabled,
             reasoningEffort = effectiveEffort,
             autoCompactionEnabled = config.autoCompactionEnabled && permissions.autoCompaction,

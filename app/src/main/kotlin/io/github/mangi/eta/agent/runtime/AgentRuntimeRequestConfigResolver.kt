@@ -40,6 +40,8 @@ internal object AgentRuntimeRequestConfigResolver {
             deviceDirectTools = entry.deviceDirectTools,
             deviceSensitiveReadTools = entry.deviceSensitiveReadTools,
             deviceSensitiveActionTools = entry.deviceSensitiveActionTools,
+            appInspectTools = entry.appInspectTools,
+            appInspectAdvanced = entry.appInspectAdvanced,
             subagentTools = entry.subagentTools,
             thinkingEnabled = effort.enablesReasoning,
             reasoningEffort = effort,

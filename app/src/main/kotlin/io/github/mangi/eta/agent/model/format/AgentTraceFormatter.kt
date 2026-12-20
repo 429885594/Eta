@@ -53,6 +53,7 @@ internal class AgentTraceFormatter {
             "glob_files" -> AppStrings.get(R.string.trace_arg_glob_files, "按路径查找文件")
             "grep_files" -> AppStrings.get(R.string.trace_arg_grep_files, "搜索文件内容")
             "inspect_app" -> AppStrings.get(R.string.trace_arg_inspect_app, "检查应用")
+            "app_inspect" -> summarizeAppInspectArguments(toolCall.argumentsJson)
             "type_text" -> summarizeTypeText(toolCall.argumentsJson)
             "input_text" -> summarizeTextLength(
                 AppStrings.get(R.string.trace_arg_input_text, "输入文本"),
@@ -458,6 +459,7 @@ internal class AgentTraceFormatter {
             "wait_for_text" -> AppStrings.get(R.string.trace_res_text_appeared, "已出现目标文本")
             "wait_for_package" -> AppStrings.get(R.string.trace_res_app_ready, "应用已就绪")
             "inspect_app" -> AppStrings.get(R.string.trace_res_app_inspected, "已获取应用信息")
+            "app_inspect" -> json?.let(::summarizeAppInspectResult) ?: done
             "get_clipboard" -> AppStrings.get(R.string.trace_res_clipboard_read, "已读取剪贴板")
             "set_clipboard" -> AppStrings.get(R.string.trace_res_clipboard_copied, "已复制到剪贴板")
             "search_apps" -> json?.let(::summarizeSearchAppsResult) ?: done
@@ -474,6 +476,30 @@ internal class AgentTraceFormatter {
 
     private fun parseResultJson(result: AgentModelClient.ToolResult): JSONObject? =
         runCatching { JSONObject(result.content) }.getOrNull()
+
+    private fun summarizeAppInspectArguments(argumentsJson: String): String =
+        runCatching {
+            val args = JSONObject(argumentsJson)
+            when (args.optString("action")) {
+                "view_tree" -> AppStrings.get(R.string.trace_arg_app_inspect_view_tree, "透视原生 View 树")
+                "extract_list" -> AppStrings.get(R.string.trace_arg_app_inspect_extract_list, "提取列表数据")
+                "inspect_object" -> AppStrings.get(R.string.trace_arg_app_inspect_object, "查看运行时对象")
+                "find_instances" -> AppStrings.get(R.string.trace_arg_app_inspect_find, "检索内存实例")
+                else -> AppStrings.get(R.string.tool_app_inspect, "应用运行时透视")
+            }
+        }.getOrDefault(AppStrings.get(R.string.tool_app_inspect, "应用运行时透视"))
+
+    private fun summarizeAppInspectResult(json: JSONObject): String {
+        val nodeCount = json.optInt("node_count", -1)
+        val returnedCount = json.optInt("returned_count", -1)
+        val matchedCount = json.optInt("matched_count", -1)
+        return when {
+            returnedCount >= 0 -> AppStrings.get(R.string.trace_res_app_inspect_list, "已提取 %1\$d 条列表数据", returnedCount)
+            nodeCount >= 0 -> AppStrings.get(R.string.trace_res_app_inspect_tree, "已透视 %1\$d 个原生节点", nodeCount)
+            matchedCount >= 0 -> AppStrings.get(R.string.trace_res_app_inspect_instances, "已命中 %1\$d 个实例", matchedCount)
+            else -> AppStrings.get(R.string.trace_res_done, "完成")
+        }
+    }
 
     /**
      * 网页错误正文、搜索词和页面标题可能回显私密 URL，只保留计数。动作与主机已在参数摘要中，

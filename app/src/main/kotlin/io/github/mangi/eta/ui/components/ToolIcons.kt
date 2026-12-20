@@ -107,7 +107,7 @@ internal fun iconForTool(toolId: String): VariableSymbol = when (toolId) {
     "set_volume" -> MiuixIcons.Symbol.VolumeUp
     "top_memory_apps", "top_storage_apps" -> MiuixIcons.Symbol.Layers
     "recent_notifications", "search_notification_history" -> MiuixIcons.Symbol.Notifications
-    "inspect_app", "app_state_control" -> MiuixIcons.Symbol.Security2
+    "inspect_app", "app_state_control", "app_inspect" -> MiuixIcons.Symbol.Security2
     "get_logcat" -> MiuixIcons.Symbol.File
     "get_current_location", "search_saved_places" -> MiuixIcons.Symbol.Location
     "search_contacts" -> MiuixIcons.Symbol.Contacts

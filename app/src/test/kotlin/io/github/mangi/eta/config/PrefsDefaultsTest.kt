@@ -25,6 +25,10 @@ class PrefsDefaultsTest {
                 Prefs.Keys.AGENT_SUBAGENT_ENABLED to true,
                 Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED to true,
                 Prefs.Keys.AGENT_KEEP_SCREEN_ON_ENABLED to true,
+                Prefs.Keys.AGENT_APP_INSPECT_ENABLED to false,
+                Prefs.Keys.AGENT_APP_INSPECT_ADVANCED_RISK_ACCEPTED to false,
+                Prefs.Keys.AGENT_APP_INSPECT_ALLOW_SECURE_WINDOW to false,
+                Prefs.Keys.AGENT_APP_INSPECT_REDACT_SENSITIVE_FIELDS to true,
             ),
             Prefs.Keys.BOOLEAN_DEFAULTS,
         )
@@ -46,6 +50,10 @@ class PrefsDefaultsTest {
                 Prefs.Keys.AGENT_SUBAGENT_ENABLED,
                 Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED,
                 Prefs.Keys.AGENT_KEEP_SCREEN_ON_ENABLED,
+                Prefs.Keys.AGENT_APP_INSPECT_ENABLED,
+                Prefs.Keys.AGENT_APP_INSPECT_ADVANCED_RISK_ACCEPTED,
+                Prefs.Keys.AGENT_APP_INSPECT_ALLOW_SECURE_WINDOW,
+                Prefs.Keys.AGENT_APP_INSPECT_REDACT_SENSITIVE_FIELDS,
             ),
             Prefs.Keys.LOCAL_AGENT_KEYS,
         )

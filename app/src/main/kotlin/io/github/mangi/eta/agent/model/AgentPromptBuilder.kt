@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.model
 
+import io.github.mangi.eta.agent.inspect.AppInspectToolCatalog
 import io.github.mangi.eta.agent.device.AgentDeviceProfile
 import io.github.mangi.eta.agent.memory.AgentMemoryContext
 import io.github.mangi.eta.agent.model.catalog.AgentConversationToolCatalog
@@ -164,6 +165,9 @@ internal object AgentPromptBuilder {
             (config.browserTools && (visibleToolNames == null || visibleToolNames.any { it in WEB_AND_BROWSER_TOOL_NAMES }))
         val hasSubagentTools = config.subagentTools &&
             (visibleToolNames == null || AgentSubagentToolCatalog.TOOL_NAME in visibleToolNames)
+        val hasAppInspectTool = config.appInspectTools &&
+            rootAvailable &&
+            (visibleToolNames == null || AppInspectToolCatalog.TOOL_NAME in visibleToolNames)
 
         add(
             AgentMessage.system(
@@ -189,6 +193,17 @@ internal object AgentPromptBuilder {
         }
         if (hasSubagentTools) {
             add(AgentMessage.system(buildSubagentSection()))
+        }
+        if (hasAppInspectTool) {
+            add(
+                AgentMessage.system(
+                    "<app_inspect>\n" +
+                        "- 应用运行时透视工具 ${AppInspectToolCatalog.TOOL_NAME} 已开启（Root 只读、零注入）：当无障碍节点为空/疑似反无障碍页面，" +
+                        "或需要不翻页快速提取当前列表已加载条目（含配图/链接 URL）时，优先调用 " +
+                        "${AppInspectToolCatalog.TOOL_NAME}(action=\"view_tree\" / \"extract_list\")；GUI 点击仍用无障碍工具。\n" +
+                        "</app_inspect>",
+                ),
+            )
         }
         roleplayContext?.personaMessage()?.let(::add)
         buildMemorySystemMessage(memoryContext, writable = roleplayContext == null)?.let(::add)

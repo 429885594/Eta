@@ -62,6 +62,9 @@ internal object AgentModelClient {
                     } else {
                         runtime.effectiveReasoningEffort
                     }
+                val inspectCfg = io.github.mangi.eta.agent.inspect.AppInspectConfig.fromPreferences(
+                    Prefs.localAgentPreferences(),
+                )
                 return runtime.copy(
                     terminalTools = Prefs.isEnabled(Prefs.Keys.AGENT_TERMINAL_TOOLS),
                     browserTools = Prefs.isEnabled(Prefs.Keys.AGENT_BROWSER_TOOLS),
@@ -70,6 +73,9 @@ internal object AgentModelClient {
                         Prefs.isEnabled(Prefs.Keys.AGENT_DEVICE_SENSITIVE_READ_TOOLS),
                     deviceSensitiveActionTools =
                         Prefs.isEnabled(Prefs.Keys.AGENT_DEVICE_SENSITIVE_ACTION_TOOLS),
+                    appInspectTools = inspectCfg.enabled,
+                    appInspectAdvanced = inspectCfg.enabled &&
+                        inspectCfg.effectiveTier == io.github.mangi.eta.agent.inspect.AppInspectTier.ADVANCED,
                     thinkingEnabled = effort.enablesReasoning,
                     reasoningEffort = effort,
                     autoCompactionEnabled = Prefs.isEnabled(Prefs.Keys.AGENT_AUTO_COMPACTION_ENABLED),
@@ -78,6 +84,9 @@ internal object AgentModelClient {
             }
         }
         val defaultEffort = Prefs.defaultReasoningEffort()
+        val inspectCfg = io.github.mangi.eta.agent.inspect.AppInspectConfig.fromPreferences(
+            Prefs.localAgentPreferences(),
+        )
         return ModelConfig(
             providerId = "builtin-openai",
             providerName = "OpenAI",
@@ -101,6 +110,9 @@ internal object AgentModelClient {
                 Prefs.isEnabled(Prefs.Keys.AGENT_DEVICE_SENSITIVE_READ_TOOLS),
             deviceSensitiveActionTools =
                 Prefs.isEnabled(Prefs.Keys.AGENT_DEVICE_SENSITIVE_ACTION_TOOLS),
+            appInspectTools = inspectCfg.enabled,
+            appInspectAdvanced = inspectCfg.enabled &&
+                inspectCfg.effectiveTier == io.github.mangi.eta.agent.inspect.AppInspectTier.ADVANCED,
             thinkingEnabled = defaultEffort.enablesReasoning,
             reasoningEffort = defaultEffort,
         )
@@ -148,6 +160,8 @@ internal object AgentModelClient {
                 deviceDirectTools = config.deviceDirectTools,
                 deviceSensitiveReadTools = config.deviceSensitiveReadTools,
                 deviceSensitiveActionTools = config.deviceSensitiveActionTools,
+                appInspectTools = config.appInspectTools,
+                appInspectAdvanced = config.appInspectAdvanced,
                 skillGitHubDiscovery = true,
                 skillGitHubInstall = true,
                 memoryTools = memoryContext.enabled,
@@ -399,6 +413,8 @@ internal object AgentModelClient {
         val deviceDirectTools: Boolean = true,
         val deviceSensitiveReadTools: Boolean = false,
         val deviceSensitiveActionTools: Boolean = false,
+        val appInspectTools: Boolean = false,
+        val appInspectAdvanced: Boolean = false,
         val thinkingEnabled: Boolean = false,
         val reasoningEffort: ReasoningEffort? = null,
         val reasoningCapabilities: ModelReasoningCapabilities? = null,

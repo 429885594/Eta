@@ -531,6 +531,12 @@ private fun SettingsPageContent(
                     holdDownState = selectedRoute.matchesSettingsEntry(AppRoute.WebToolsSettings),
                 )
                 ArrowPreference(
+                    title = stringResource(R.string.app_inspect_settings_title),
+                    summary = stringResource(R.string.app_inspect_settings_row_summary),
+                    onClick = { onNavigate(AppRoute.AppInspectSettings) },
+                    holdDownState = selectedRoute.matchesSettingsEntry(AppRoute.AppInspectSettings),
+                )
+                ArrowPreference(
                     title = stringResource(R.string.image_gen_settings_title),
                     onClick = { onNavigate(AppRoute.ImageGenSettings) },
                     holdDownState = selectedRoute.matchesSettingsEntry(AppRoute.ImageGenSettings),
@@ -849,6 +855,7 @@ private fun AppRoute.settingsMasterEntry(): AppRoute? = when (this) {
 
     AppRoute.Tools -> AppRoute.Tools
     AppRoute.WebToolsSettings -> AppRoute.WebToolsSettings
+    AppRoute.AppInspectSettings -> AppRoute.AppInspectSettings
 
     AppRoute.ImageGenSettings,
     AppRoute.ImageGenGallery,
