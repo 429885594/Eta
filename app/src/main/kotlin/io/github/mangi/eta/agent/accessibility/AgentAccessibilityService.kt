@@ -1,7 +1,5 @@
 package io.github.mangi.eta.agent.accessibility
 
-import io.github.mangi.eta.compat.ApiCompat
-
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.ClipData
@@ -72,6 +70,7 @@ class AgentAccessibilityService : AccessibilityService() {
         ThreadPoolExecutor.DiscardOldestPolicy(),
     )
     private val windowContentGenerations = WindowContentGenerations()
+    private val uiSettleGate = UiSettleGate()
     private val queryExecutor = AccessibilityQueryExecutor()
     @Volatile
     private var serviceToken = SERVICE_TOKENS.incrementAndGet()
@@ -101,12 +100,7 @@ class AgentAccessibilityService : AccessibilityService() {
         signalWindowChanged()
     }
 
-    /** 最近一次界面相关无障碍事件的时间（elapsedRealtime），供事件驱动的稳定等待使用。 */
-    @Volatile
-    private var lastUiEventAt: Long = 0L
-
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event != null) lastUiEventAt = android.os.SystemClock.elapsedRealtime()
         when (event?.eventType) {
             AccessibilityEvent.TYPE_WINDOWS_CHANGED,
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
@@ -118,16 +112,20 @@ class AgentAccessibilityService : AccessibilityService() {
                 } else {
                     bumpWindowContentGeneration(event.windowId)
                 }
+                uiSettleGate.recordActivity()
                 signalWindowChanged()
             }
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
                 bumpWindowContentGeneration(event.windowId)
+                uiSettleGate.recordActivity()
                 observeScrollEvent(event)
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
-            AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED ->
+            AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> {
                 bumpWindowContentGeneration(event.windowId)
+                uiSettleGate.recordActivity()
+            }
         }
     }
 
@@ -365,29 +363,11 @@ class AgentAccessibilityService : AccessibilityService() {
         return false
     }
 
-    /**
-     * 事件驱动的界面稳定等待：至少等 [minMs]，之后一旦连续 [quietMs] 没有新的界面事件就返回，
-     * 最多等 [maxMs]。替代动作后固定 sleep，界面早稳定就早返回。返回实际等待毫秒数。
-     */
-    fun awaitUiQuiet(minMs: Long, quietMs: Long, maxMs: Long): Long {
-        val start = android.os.SystemClock.elapsedRealtime()
-        val deadline = start + maxMs
-        if (minMs > 0) {
-            try { Thread.sleep(minMs) } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt(); return android.os.SystemClock.elapsedRealtime() - start
-            }
-        }
-        while (true) {
-            val now = android.os.SystemClock.elapsedRealtime()
-            if (now >= deadline) break
-            val sinceEvent = now - lastUiEventAt
-            if (sinceEvent >= quietMs) break
-            val waitFor = minOf(quietMs - sinceEvent, deadline - now).coerceAtLeast(10L)
-            try { Thread.sleep(waitFor) } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt(); break
-            }
-        }
-        return android.os.SystemClock.elapsedRealtime() - start
+    internal fun currentUiActivitySequence(): Long = uiSettleGate.currentSequence()
+
+    internal fun awaitUiSettle(sinceSequence: Long, tool: String): Long {
+        if (Looper.myLooper() == Looper.getMainLooper()) return 0L
+        return uiSettleGate.awaitSettled(sinceSequence, UiSettleProfile.forTool(tool))
     }
 
     private fun signalWindowChanged() {
@@ -520,6 +500,8 @@ class AgentAccessibilityService : AccessibilityService() {
         windowId: Int,
         targetIdentity: ScrollTargetIdentity,
         timeoutMillis: Long,
+        allowDescendantMatch: Boolean = false,
+        axis: ScrollAxis? = null,
     ): ScrollSignal? {
         val deadline = SystemClock.elapsedRealtime() + timeoutMillis
         scrollEventLock.lock()
@@ -529,7 +511,11 @@ class AgentAccessibilityService : AccessibilityService() {
                     candidate.sequence > afterSequence &&
                         candidate.windowId == windowId &&
                         candidate.packageName == packageName &&
-                        candidate.matchesTarget(targetIdentity)
+                        candidate.matchesTarget(
+                            target = targetIdentity,
+                            allowDescendantMatch = allowDescendantMatch,
+                            axis = axis,
+                        )
                 }
                 if (
                     signal != null
@@ -550,7 +536,11 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun clickNode(snapshot: NodeSnapshot, index: Int): NodeActionResult =
+    fun clickNode(
+        snapshot: NodeSnapshot,
+        index: Int,
+        onDispatch: ((Rect) -> Unit)? = null,
+    ): NodeActionResult =
         withValidatedIndexedNode(snapshot, index) { indexed ->
             val node = indexed.node
             val actionable = indexed.clickTarget?.resolveFor(node)
@@ -560,6 +550,9 @@ class AgentAccessibilityService : AccessibilityService() {
                     "节点的可点击目标已经变化，请重新观察屏幕",
                 )
             } else if (actionable != null) {
+                val targetBounds = clippedNodeBounds(node, snapshot.displayId).takeUnless(Rect::isEmpty)
+                    ?: clippedNodeBounds(actionable, snapshot.displayId)
+                if (!targetBounds.isEmpty) onDispatch?.invoke(targetBounds)
                 when (performNodeAction(actionable, AccessibilityNodeInfo.ACTION_CLICK, connectionToken = snapshot.serviceToken)) {
                     ActionDispatch.ACCEPTED -> NodeActionResult.success(method = "ACTION_CLICK")
                     ActionDispatch.REJECTED ->
@@ -571,9 +564,12 @@ class AgentAccessibilityService : AccessibilityService() {
                 val bounds = clippedNodeBounds(node, snapshot.displayId)
                 if (bounds.isEmpty) {
                     NodeActionResult.failure("INVALID_NODE_BOUNDS", "目标节点没有可点击区域")
-                } else gestureTapOnConnection(
-                    bounds.centerX().toFloat(), bounds.centerY().toFloat(), 50L, snapshot.displayId, snapshot.serviceToken,
-                )
+                } else {
+                    onDispatch?.invoke(bounds)
+                    gestureTapOnConnection(
+                        bounds.centerX().toFloat(), bounds.centerY().toFloat(), 50L, snapshot.displayId, snapshot.serviceToken,
+                    )
+                }
             }
         }
 
@@ -581,6 +577,7 @@ class AgentAccessibilityService : AccessibilityService() {
         snapshot: NodeSnapshot,
         index: Int,
         durationMs: Long,
+        onDispatch: ((bounds: Rect, visualHoldMs: Int) -> Unit)? = null,
     ): NodeActionResult = withValidatedIndexedNode(snapshot, index) { indexed ->
         val node = indexed.node
         val actionable = indexed.longClickTarget?.resolveFor(node)
@@ -590,6 +587,9 @@ class AgentAccessibilityService : AccessibilityService() {
                 "节点的可长按目标已经变化，请重新观察屏幕",
             )
         } else if (actionable != null) {
+            val targetBounds = clippedNodeBounds(node, snapshot.displayId).takeUnless(Rect::isEmpty)
+                ?: clippedNodeBounds(actionable, snapshot.displayId)
+            if (!targetBounds.isEmpty) onDispatch?.invoke(targetBounds, NODE_LONG_PRESS_VISUAL_MS)
             when (performNodeAction(actionable, AccessibilityNodeInfo.ACTION_LONG_CLICK, connectionToken = snapshot.serviceToken)) {
                 ActionDispatch.ACCEPTED -> NodeActionResult.success(method = "ACTION_LONG_CLICK")
                 ActionDispatch.REJECTED ->
@@ -602,10 +602,12 @@ class AgentAccessibilityService : AccessibilityService() {
             if (bounds.isEmpty) {
                 NodeActionResult.failure("INVALID_NODE_BOUNDS", "目标节点没有可长按区域")
             } else {
+                val clampedMs = durationMs.coerceIn(300L, 3_000L)
+                onDispatch?.invoke(bounds, clampedMs.toInt())
                 gestureTapOnConnection(
                     bounds.centerX().toFloat(),
                     bounds.centerY().toFloat(),
-                    durationMs = durationMs.coerceIn(300L, 3_000L),
+                    durationMs = clampedMs,
                     displayId = snapshot.displayId,
                     connectionToken = snapshot.serviceToken,
                 ).let { result ->
@@ -615,13 +617,23 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
+    internal data class ScrollVisualHint(
+        val startX: Int,
+        val startY: Int,
+        val endX: Int,
+        val endY: Int,
+        val durationMs: Int,
+        val isNodeAction: Boolean,
+    )
+
     internal fun scrollNode(
         snapshot: NodeSnapshot,
         index: Int,
         direction: ScrollDirection,
         amount: ScrollAmount = ScrollAmount.PAGE,
+        onScrollDispatch: ((ScrollVisualHint) -> Unit)? = null,
     ): ScrollActionResult {
-        val validation = runAccessibilityQuery { validateNode(snapshot, index) }
+        val validation = runAccessibilityQuery { validateNode(snapshot, index, forScrollContainer = true) }
             ?: return ScrollActionResult.failure(
                 direction = direction,
                 code = "SERVICE_TIMEOUT",
@@ -652,13 +664,22 @@ class AgentAccessibilityService : AccessibilityService() {
             message = "指定节点及其父节点不可滚动",
             targetIndex = index,
         )
-        return executeScroll(scrollable, direction, targetIndex = index, amount = amount, displayId = snapshot.displayId, connectionToken = snapshot.serviceToken)
+        return executeScroll(
+            scrollable,
+            direction,
+            targetIndex = index,
+            amount = amount,
+            displayId = snapshot.displayId,
+            connectionToken = snapshot.serviceToken,
+            onScrollDispatch = onScrollDispatch,
+        )
     }
 
     internal fun scrollCurrent(
         direction: ScrollDirection,
         amount: ScrollAmount = ScrollAmount.PAGE,
         displayId: Int = android.view.Display.DEFAULT_DISPLAY,
+        onScrollDispatch: ((ScrollVisualHint) -> Unit)? = null,
     ): ScrollActionResult {
         val connectionToken = serviceToken
         val target = runAccessibilityQuery {
@@ -675,7 +696,15 @@ class AgentAccessibilityService : AccessibilityService() {
             code = "NO_ACTIVE_WINDOW",
             message = "当前活动窗口不可访问",
         )
-        return executeScroll(target, direction, targetIndex = null, amount = amount, displayId = displayId, connectionToken = connectionToken)
+        return executeScroll(
+            target,
+            direction,
+            targetIndex = null,
+            amount = amount,
+            displayId = displayId,
+            connectionToken = connectionToken,
+            onScrollDispatch = onScrollDispatch,
+        )
     }
 
     private fun executeScroll(
@@ -685,6 +714,7 @@ class AgentAccessibilityService : AccessibilityService() {
         amount: ScrollAmount,
         displayId: Int,
         connectionToken: Long,
+        onScrollDispatch: ((ScrollVisualHint) -> Unit)? = null,
     ): ScrollActionResult = scrollActionLock.withLock {
         if (instance !== this || connectionToken != serviceToken) {
             return ScrollActionResult.failure(direction, "SERVICE_RECONNECTED", "无障碍连接已变化，请重新观察屏幕")
@@ -734,6 +764,26 @@ class AgentAccessibilityService : AccessibilityService() {
                 )
             }
             var accepted = nodeDispatch == ActionDispatch.ACCEPTED
+            if (accepted && onScrollDispatch != null) {
+                val bounds = clippedNodeBounds(target, displayId)
+                direction.gestureWithin(bounds, ScrollAmount.PAGE)?.let { visualGesture ->
+                    // 节点动作翻页采用容器居中略收拢的轨迹，既直观又不贴到屏幕上下边缘。
+                    val startX = (visualGesture.start.x * 0.85f + visualGesture.end.x * 0.15f).toInt()
+                    val startY = (visualGesture.start.y * 0.85f + visualGesture.end.y * 0.15f).toInt()
+                    val endX = (visualGesture.start.x * 0.15f + visualGesture.end.x * 0.85f).toInt()
+                    val endY = (visualGesture.start.y * 0.15f + visualGesture.end.y * 0.85f).toInt()
+                    onScrollDispatch(
+                        ScrollVisualHint(
+                            startX = startX,
+                            startY = startY,
+                            endX = endX,
+                            endY = endY,
+                            durationMs = NODE_SCROLL_VISUAL_MS,
+                            isNodeAction = true,
+                        ),
+                    )
+                }
+            }
 
             if (!accepted) {
                 val boundaryBeforeGesture = runAccessibilityQuery {
@@ -756,6 +806,16 @@ class AgentAccessibilityService : AccessibilityService() {
                         targetIndex = targetIndex,
                     )
                 methodName = "GESTURE_SWIPE"
+                onScrollDispatch?.invoke(
+                    ScrollVisualHint(
+                        startX = gesture.start.x,
+                        startY = gesture.start.y,
+                        endX = gesture.end.x,
+                        endY = gesture.end.y,
+                        durationMs = SCROLL_GESTURE_DURATION_MS.toInt(),
+                        isNodeAction = false,
+                    ),
+                )
                 val gestureResult = gestureSwipeOnConnection(
                     gesture.start.x.toFloat(),
                     gesture.start.y.toFloat(),
@@ -805,6 +865,8 @@ class AgentAccessibilityService : AccessibilityService() {
                 windowId = windowId,
                 targetIdentity = targetIdentity,
                 timeoutMillis = SCROLL_VERIFY_TIMEOUT_MS,
+                allowDescendantMatch = methodName == "GESTURE_SWIPE",
+                axis = direction.axis,
             )
             val afterAnchors = runAccessibilityQuery {
                 if (target.refresh()) AccessibilityScrollHeuristics.scrollContentAnchors(target, queryExecutor::ensureActive) else emptyList()
@@ -995,7 +1057,7 @@ class AgentAccessibilityService : AccessibilityService() {
         val temporaryLabel = "$CLIP_LABEL:${CLIP_IDS.incrementAndGet()}"
         val temporaryClip = ClipData.newPlainText(temporaryLabel, text).apply {
             description.extras = PersistableBundle().apply {
-                putBoolean(ApiCompat.EXTRA_IS_SENSITIVE_COMPAT, true)
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
             }
         }
         val copied = runCatching { clipboard.setPrimaryClip(temporaryClip) }.isSuccess
@@ -1250,7 +1312,11 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun validateNode(snapshot: NodeSnapshot, index: Int): NodeValidation {
+    private fun validateNode(
+        snapshot: NodeSnapshot,
+        index: Int,
+        forScrollContainer: Boolean = false,
+    ): NodeValidation {
         if (snapshot.serviceToken != serviceToken) {
             return NodeValidation.Invalid(
                 NodeActionResult.failure("SERVICE_RECONNECTED", "无障碍服务已重连，请重新观察屏幕"),
@@ -1270,7 +1336,11 @@ class AgentAccessibilityService : AccessibilityService() {
                 NodeActionResult.failure("STALE_WINDOW", "活动窗口已经变化，请重新观察屏幕"),
             )
         }
+        // 视频播放/直播/弹幕等动态页面会持续推进 contentGeneration；滚动容器只需确保节点本身
+        // 仍可 refresh、身份未变且 scrollTarget 存活即可，避免截断快照下误报 STALE_CONTENT。
+        val allowDynamicScrollContainer = forScrollContainer && indexed.scrollTarget != null
         if (
+            !allowDynamicScrollContainer &&
             windowContentGeneration(snapshot.windowId) != snapshot.contentGeneration &&
             !snapshot.hasUnambiguousIdentity(indexed)
         ) {
@@ -1835,6 +1905,8 @@ class AgentAccessibilityService : AccessibilityService() {
         private const val MIN_UI_TREE_VISITED_NODES = 128
         private const val MAX_UI_TREE_VISITED_NODES = 960
         private const val SCROLL_GESTURE_DURATION_MS = 300L
+        private const val NODE_LONG_PRESS_VISUAL_MS = 240
+        private const val NODE_SCROLL_VISUAL_MS = 340
         private const val SCROLL_VERIFY_TIMEOUT_MS = 520L
         private const val GESTURE_CALLBACK_GRACE_MS = 1_500L
         private const val MAIN_SYNC_TIMEOUT_SECONDS = 3L

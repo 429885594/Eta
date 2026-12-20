@@ -361,6 +361,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
                 .collectAsStateWithLifecycle(initialValue = AppearanceSettings())
             AgentAppTheme(
                 appearance = appearance,
+                applyDensityScale = false,
             ) {
                 // ColorOS 在 Overlay 窗口切换期间可能短暂使用软件画布；RuntimeShader
                 // 无法在该画布绘制，因此浮窗统一使用 Miuix 的圆角回退路径。
@@ -542,7 +543,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
                 conversationKey = conversationKey,
                 title = normalized.take(40),
             )
-            val result = runtimeClient.run(
+            val outcome = runtimeClient.run(
                 request = AgentRuntimeWire.RunRequest(
                     runId = runId,
                     prompt = normalized,
@@ -560,6 +561,8 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
                 ),
                 onEvent = { event -> handleRuntimeEvent(runId, event) },
             )
+            val result = (outcome as? AgentRuntimeClient.RunOutcome.Completed)?.result
+                ?: return@launch
             val shouldStopAfterResult = withContext(Dispatchers.Main.immediate) {
                 if (activeRunId != runId) return@withContext false
                 flushPendingDelta(runId)

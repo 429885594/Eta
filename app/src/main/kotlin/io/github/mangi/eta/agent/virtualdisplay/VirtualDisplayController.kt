@@ -64,31 +64,11 @@ internal object VirtualDisplayController {
     private var lastUiFrameAtElapsedMs: Long = 0L
     private val mutedPackages = linkedSetOf<String>()
 
-    /** 最近一次有人真正使用虚拟屏（Agent 动作 / 截图 / 用户接管）的时间。 */
-    @Volatile
-    private var lastActivityAtElapsedMs: Long = 0L
-    private var idleContext: Context? = null
-    private var idleRootAvailable: () -> Boolean = { RootAccess.isGranted }
-    private var idleWatchdog: Runnable? = null
-
-    /** 节流期间未解码的最新帧；节流窗口结束时补一次解码，保证静止画面下 latestFullBitmap 也是最新的。 */
-    private var pendingImage: Image? = null
-    private var trailingDecode: Runnable? = null
-
-    /** 空闲多久自动释放虚拟屏（无 Agent 动作、未展开、用户未接管）。 */
-    private const val IDLE_RELEASE_MS = 60_000L
-    private const val IDLE_CHECK_INTERVAL_MS = 15_000L
-
-    private fun markActivity() {
-        lastActivityAtElapsedMs = SystemClock.elapsedRealtime()
-    }
-
     fun isBackendAvailable(rootAvailable: Boolean, lsposedAvailable: Boolean): Boolean =
         rootAvailable || lsposedAvailable
 
     fun setStageExpanded(expanded: Boolean) {
         highFrequencyPreview = expanded
-        markActivity()
     }
 
     fun setUserControlling(controlling: Boolean) {
@@ -98,7 +78,6 @@ internal object VirtualDisplayController {
             mutableSnapshots.value = current.copy(userControlling = controlling)
             if (controlling) highFrequencyPreview = true
         }
-        markActivity()
     }
 
     fun currentDisplayId(): Int = synchronized(lock) {
@@ -121,10 +100,7 @@ internal object VirtualDisplayController {
                 val bridge = synchronized(lock) { displayResources?.bridge }
                 if ((bridge == null || bridge.isAlive) && isDisplayUsable(manager, existing.displayId)) {
                     synchronized(lock) {
-                        if (sessionState.isCurrent(existing.token)) {
-                            markActivity()
-                            return existing.displayId
-                        }
+                        if (sessionState.isCurrent(existing.token)) return existing.displayId
                     }
                 }
                 releaseSession(appContext, rootAvailable, existing.token)
@@ -195,11 +171,7 @@ internal object VirtualDisplayController {
                         height = height,
                     )
                     accepted = true
-                    markActivity()
-                    idleContext = appContext
-                    idleRootAvailable = rootAvailable
                 }
-                scheduleIdleWatchdog(handler, token)
                 AndroidAgentLogger.info("Virtual display ready: displayId=$id size=${width}x$height")
                 return id
             } catch (exception: Exception) {
@@ -296,6 +268,7 @@ internal object VirtualDisplayController {
         context: Context,
         intent: Intent,
         targetLabel: String,
+        packageName: String = "",
         rootAvailable: () -> Boolean = { RootAccess.isGranted },
         checkCancellation: () -> Unit = {},
     ): Int? {
@@ -303,6 +276,10 @@ internal object VirtualDisplayController {
         val displayId = ensureVirtualDisplay(context, rootAvailable) ?: return null
         checkCancellation()
         val appContext = context.applicationContext
+        val normalizedPackage = packageName.trim()
+        if (normalizedPackage.isNotEmpty()) {
+            mutePackageAudioFocusIfPossible(appContext, normalizedPackage, rootAvailable)
+        }
         val started = runCatching {
             val launch = Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             val options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId)
@@ -333,6 +310,7 @@ internal object VirtualDisplayController {
             if (current.active && current.displayId == displayId) {
                 mutableSnapshots.value = current.copy(
                     appName = targetLabel.ifBlank { current.appName },
+                    packageName = normalizedPackage.ifBlank { current.packageName },
                     materializingToMain = false,
                 )
             }
@@ -342,7 +320,7 @@ internal object VirtualDisplayController {
 
     /**
      * 将虚拟屏中正在运行的应用无缝破壁移交到物理主屏（DEFAULT_DISPLAY）。
-     * 先触发 UI 层的 260ms 全屏放大贴合过渡，同时在底层原位迁移 RootTask。
+     * 先触发 UI 层的全屏放大贴合过渡，同时在底层原位迁移 RootTask，迁移落定后再释放虚拟屏。
      */
     fun handoffToMainDisplay(
         context: Context,
@@ -350,7 +328,7 @@ internal object VirtualDisplayController {
     ): Boolean {
         val snapshot = synchronized(lock) {
             val current = mutableSnapshots.value
-            if (!current.active || !CanvasRoutingPolicy.isVirtualDisplay(current.displayId)) {
+            if (!current.active || current.materializingToMain || !CanvasRoutingPolicy.isVirtualDisplay(current.displayId)) {
                 return false
             }
             mutableSnapshots.value = current.copy(
@@ -361,25 +339,46 @@ internal object VirtualDisplayController {
             current
         }
 
+        val handoffStartedAtMs = SystemClock.elapsedRealtime()
         val appContext = context.applicationContext
         restoreMutedPackages(appContext, rootAvailable)
 
-        val moved = moveVirtualTaskToMainDisplay(
+        val outcome = moveVirtualTaskToMainDisplay(
             context = appContext,
             displayId = snapshot.displayId,
             packageName = snapshot.packageName,
             rootAvailable = rootAvailable,
         )
 
-        // 留出 260ms 让 VirtualDisplayMaterializeOverlay 完成从画板到物理全屏的弹簧贴合动画
-        try {
-            Thread.sleep(260L)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
+        if (outcome.moved) {
+            AndroidAgentLogger.info(
+                "Virtual display handoff succeeded: displayId=${snapshot.displayId} " +
+                    "method=${outcome.method} detail=${outcome.detail}",
+            )
+            val settleDelayMs = if (outcome.method == HANDOFF_METHOD_LAUNCH_FALLBACK) {
+                // 兜底 startActivity 为异步任务迁移：无论前面路径耗时多久，都留出落定窗口后再销毁虚拟屏。
+                HANDOFF_FALLBACK_SETTLE_MS
+            } else {
+                // moveRootTaskToDisplay 同步完成，只需补齐 280ms 放大贴合动画的剩余时间。
+                val elapsed = SystemClock.elapsedRealtime() - handoffStartedAtMs
+                (HANDOFF_ANIMATION_MS - elapsed).coerceAtLeast(0L)
+            }
+            if (settleDelayMs > 0L) {
+                try {
+                    Thread.sleep(settleDelayMs)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
+        } else {
+            AndroidAgentLogger.warn(
+                "Virtual display handoff failed: displayId=${snapshot.displayId} " +
+                    "method=${outcome.method} detail=${outcome.detail}",
+            )
         }
 
         release(appContext, rootAvailable)
-        return moved
+        return outcome.moved
     }
 
     /**
@@ -390,7 +389,6 @@ internal object VirtualDisplayController {
         observedPackage: String,
         rootAvailable: () -> Boolean = { RootAccess.isGranted },
     ) {
-        markActivity()
         val pkg = observedPackage.trim()
         if (pkg.isBlank() || pkg == "android" || pkg == "com.android.systemui" || pkg == context.packageName) return
         val current = synchronized(lock) { mutableSnapshots.value }
@@ -413,7 +411,6 @@ internal object VirtualDisplayController {
         }
     }
     fun captureScreenshotBitmap(waitUpToMs: Long = 450L): Bitmap? {
-        markActivity()
         val deadline = SystemClock.elapsedRealtime() + waitUpToMs.coerceAtLeast(0L)
         while (true) {
             synchronized(lock) {
@@ -433,8 +430,7 @@ internal object VirtualDisplayController {
         }
     }
 
-    fun emitTapEffect(x: Int, y: Int, longPress: Boolean = false) {
-        markActivity()
+    fun emitTapEffect(x: Int, y: Int, longPress: Boolean = false, durationMs: Int = 600) {
         synchronized(lock) {
             val current = mutableSnapshots.value
             if (!current.active || current.width <= 0 || current.height <= 0) return
@@ -446,13 +442,20 @@ internal object VirtualDisplayController {
                 normalizedX = nx,
                 normalizedY = ny,
                 longPress = longPress,
+                durationMs = durationMs.coerceIn(180, 3_000),
             )
             mutableSnapshots.value = current.copy(touchEffect = effect)
         }
     }
 
-    fun emitSwipeEffect(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int = 420) {
-        markActivity()
+    fun emitSwipeEffect(
+        x1: Int,
+        y1: Int,
+        x2: Int,
+        y2: Int,
+        durationMs: Int = 420,
+        isScrollAction: Boolean = false,
+    ) {
         synchronized(lock) {
             val current = mutableSnapshots.value
             if (!current.active || current.width <= 0 || current.height <= 0) return
@@ -463,7 +466,8 @@ internal object VirtualDisplayController {
                 startY = (y1.toFloat() / current.height).coerceIn(0f, 1f),
                 endX = (x2.toFloat() / current.width).coerceIn(0f, 1f),
                 endY = (y2.toFloat() / current.height).coerceIn(0f, 1f),
-                durationMs = durationMs.coerceIn(160, 1_500),
+                durationMs = durationMs.coerceIn(100, 2_000),
+                isScrollAction = isScrollAction,
             )
             mutableSnapshots.value = current.copy(touchEffect = effect)
         }
@@ -569,11 +573,6 @@ internal object VirtualDisplayController {
             latestFullBitmap?.let { if (!it.isRecycled) it.recycle() }
             latestFullBitmap = null
             lastUiFrameAtElapsedMs = 0L
-            pendingImage?.let { runCatching { it.close() } }
-            pendingImage = null
-            trailingDecode = null
-            idleWatchdog = null
-            idleContext = null
             detached
         }
         if (resources != null) {
@@ -588,50 +587,11 @@ internal object VirtualDisplayController {
             null
         } ?: return
 
-        val now = SystemClock.elapsedRealtime()
-        val minIntervalMs = if (highFrequencyPreview) 30L else 160L
-        val dueAt = lastUiFrameAtElapsedMs + minIntervalMs
-        val needDecodeNow = now >= dueAt || latestFullBitmap == null
-        if (!needDecodeNow) {
-            // 节流窗口内：不做整屏解码（虚拟屏 60fps 时这是主要 CPU 开销），只保留最新一帧，窗口结束补解码一次。
-            val handler = synchronized(lock) {
-                if (sessionState.active == null || displayResources?.reader !== reader) {
-                    runCatching { image.close() }
-                    return
-                }
-                pendingImage?.let { runCatching { it.close() } }
-                pendingImage = image
-                if (trailingDecode == null) displayResources?.frameWorker?.looper?.let { Handler(it) } else null
-            }
-            if (handler != null) {
-                val task = Runnable {
-                    val held = synchronized(lock) {
-                        trailingDecode = null
-                        val p = pendingImage
-                        pendingImage = null
-                        if (displayResources?.reader !== reader) {
-                            p?.let { runCatching { it.close() } }
-                            null
-                        } else {
-                            p
-                        }
-                    }
-                    if (held != null) decodeAndPublish(reader, held, SystemClock.elapsedRealtime())
-                }
-                synchronized(lock) { trailingDecode = task }
-                handler.postDelayed(task, (dueAt - now).coerceAtLeast(1L))
-            }
-            return
-        }
-        synchronized(lock) {
-            pendingImage?.let { runCatching { it.close() } }
-            pendingImage = null
-        }
-        decodeAndPublish(reader, image, now)
-    }
-
-    private fun decodeAndPublish(reader: ImageReader, image: Image, now: Long) {
         try {
+            val now = SystemClock.elapsedRealtime()
+            val minIntervalMs = if (highFrequencyPreview) 30L else 160L
+            val shouldUpdateUi = now - lastUiFrameAtElapsedMs >= minIntervalMs || latestFullBitmap == null
+
             val bitmap = decodeImageToBitmap(image) ?: return
             var oldBitmap: Bitmap? = null
             synchronized(lock) {
@@ -641,14 +601,16 @@ internal object VirtualDisplayController {
                 }
                 oldBitmap = latestFullBitmap
                 latestFullBitmap = bitmap
-                lastUiFrameAtElapsedMs = now
-                val previewBitmap = createUiPreviewBitmap(bitmap)
-                val current = mutableSnapshots.value
-                if (current.active) {
-                    mutableSnapshots.value = current.copy(
-                        frame = previewBitmap.asImageBitmap(),
-                        frameSequence = frameSequenceGenerator.incrementAndGet(),
-                    )
+                if (shouldUpdateUi) {
+                    lastUiFrameAtElapsedMs = now
+                    val previewBitmap = createUiPreviewBitmap(bitmap)
+                    val current = mutableSnapshots.value
+                    if (current.active) {
+                        mutableSnapshots.value = current.copy(
+                            frame = previewBitmap.asImageBitmap(),
+                            frameSequence = frameSequenceGenerator.incrementAndGet(),
+                        )
+                    }
                 }
             }
             oldBitmap?.let { old ->
@@ -659,32 +621,6 @@ internal object VirtualDisplayController {
         } finally {
             runCatching { image.close() }
         }
-    }
-
-    /**
-     * 空闲看门狗：虚拟屏在 [IDLE_RELEASE_MS] 内无人使用（无 Agent 动作/截图、未展开、用户未接管）就整体释放，
-     * 停掉 60fps 的合成与帧回调。下次 launch_app/open_uri 会按需重建。
-     */
-    private fun scheduleIdleWatchdog(handler: Handler, token: VirtualDisplaySessionState.Token) {
-        val task = object : Runnable {
-            override fun run() {
-                val (ctx, root, idle) = synchronized(lock) {
-                    if (!sessionState.isCurrent(token) || idleWatchdog !== this) return
-                    val snap = mutableSnapshots.value
-                    val busy = snap.userControlling || snap.materializingToMain || highFrequencyPreview
-                    val idleFor = SystemClock.elapsedRealtime() - lastActivityAtElapsedMs
-                    Triple(idleContext, idleRootAvailable, !busy && idleFor >= IDLE_RELEASE_MS)
-                }
-                if (idle) {
-                    AndroidAgentLogger.info("Virtual display idle release: no activity for ${IDLE_RELEASE_MS}ms")
-                    releaseSession(ctx, root, token)
-                } else {
-                    handler.postDelayed(this, IDLE_CHECK_INTERVAL_MS)
-                }
-            }
-        }
-        synchronized(lock) { idleWatchdog = task }
-        handler.postDelayed(task, IDLE_CHECK_INTERVAL_MS)
     }
 
     private fun decodeImageToBitmap(image: Image): Bitmap? {
@@ -763,55 +699,50 @@ internal object VirtualDisplayController {
             densityDpi,
         )
             .setSurface(surface)
-            .setFlags(CanvasRoutingPolicy.trustedInteractiveFlags())
+            .setFlags(CanvasRoutingPolicy.TRUSTED_INTERACTIVE_FLAGS)
             .build()
         dm.createVirtualDisplay(config)
     }.getOrNull()
+
+    private data class HandoffMoveOutcome(
+        val moved: Boolean,
+        val method: String,
+        val detail: String,
+    )
 
     private fun moveVirtualTaskToMainDisplay(
         context: Context,
         displayId: Int,
         packageName: String,
         rootAvailable: () -> Boolean,
-    ): Boolean {
-        // 1. 尝试进程内通过 system_server Hook 放行的 moveRootTaskToDisplay 迁移
-        val movedInProcess = runCatching {
-            HiddenApiBypass.addHiddenApiExemptions("Landroid/app/ActivityTaskManager", "Landroid/app/IActivityTaskManager")
-            val atmClass = Class.forName("android.app.ActivityTaskManager")
-            val service = atmClass.getMethod("getService").invoke(null) ?: return@runCatching false
-            val getTasks = service.javaClass.methods.firstOrNull { it.name == "getTasks" && it.parameterCount >= 1 }
-            val tasks = when (getTasks?.parameterCount) {
-                1 -> getTasks.invoke(service, 40)
-                3 -> getTasks.invoke(service, 40, false, false)
-                4 -> getTasks.invoke(service, 40, false, false, Display.INVALID_DISPLAY)
-                else -> null
-            } as? List<*> ?: emptyList<Any?>()
-            var targetTaskId = -1
-            for (item in tasks) {
-                val info = item as? android.app.TaskInfo ?: continue
-                val taskDisplay = runCatching {
-                    android.app.TaskInfo::class.java.getField("displayId").getInt(info)
-                }.getOrDefault(Display.INVALID_DISPLAY)
-                val topPkg = info.topActivity?.packageName ?: info.baseActivity?.packageName
-                if (taskDisplay == displayId || (packageName.isNotEmpty() && topPkg == packageName)) {
-                    targetTaskId = info.taskId
-                    if (taskDisplay == displayId) break
-                }
-            }
-            if (targetTaskId > 0) {
-                val moveMethod = service.javaClass.getMethod(
-                    "moveRootTaskToDisplay",
-                    Int::class.javaPrimitiveType,
-                    Int::class.javaPrimitiveType,
-                )
-                moveMethod.invoke(service, targetTaskId, Display.DEFAULT_DISPLAY)
-                true
-            } else {
-                false
-            }
-        }.getOrDefault(false)
+    ): HandoffMoveOutcome {
+        val diagnostics = mutableListOf<String>()
 
-        if (movedInProcess) return true
+        // 1. 尝试进程内通过 system_server Hook 放行的 getAllRootTaskInfosOnDisplay + moveRootTaskToDisplay 迁移
+        try {
+            HiddenApiBypass.addHiddenApiExemptions(
+                "Landroid/os/",
+                "Landroid/app/ActivityTaskManager",
+                "Landroid/app/IActivityTaskManager",
+                "Landroid/app/TaskInfo",
+            )
+        } catch (_: Exception) {
+            // 豁免失败不阻断，后续反射调用会返回结构化错误并平滑回退 Root 桥。
+        }
+        val inProcessResult = VirtualDisplayTaskMover.moveVirtualTaskToMainDisplay(
+            atmService = VirtualDisplayTaskMover.resolveActivityTaskManager(),
+            virtualDisplayId = displayId,
+            expectedPackage = packageName,
+            focusAfterMove = false,
+        )
+        if (inProcessResult.ok) {
+            return HandoffMoveOutcome(
+                moved = true,
+                method = HANDOFF_METHOD_IN_PROCESS,
+                detail = "source=${inProcessResult.source} taskId=${inProcessResult.taskId}",
+            )
+        }
+        diagnostics += "in_process=${formatMoveFailure(inProcessResult)}"
 
         // 2. Root 特权桥调用 moveRootTaskToDisplay
         if (rootAvailable()) {
@@ -826,37 +757,75 @@ internal object VirtualDisplayController {
             val supervisor = ShellProcessSupervisor(rootAvailable = rootAvailable)
             val proc = supervisor.startShellProcess("root", cmd, mergeStderr = true)
             if (proc != null) {
-                val movedByRoot = try {
+                val bridgeResult = try {
                     proc.outputStream.write(req.toByteArray(Charsets.UTF_8))
                     proc.outputStream.flush()
                     proc.outputStream.close()
                     val out = proc.inputStream.bufferedReader().readText()
                     proc.waitFor(4, TimeUnit.SECONDS)
-                    out.contains("\"ok\":true")
-                } catch (_: Throwable) {
-                    false
+                    VirtualDisplayTaskMover.parseBridgeResult(out)
+                        ?: VirtualDisplayTaskMover.MoveResult(ok = false, code = "BRIDGE_NO_RESULT")
+                } catch (throwable: Exception) {
+                    VirtualDisplayTaskMover.MoveResult(
+                        ok = false,
+                        code = "BRIDGE_IO_ERROR",
+                        errorType = throwable.safeLogType(),
+                    )
                 } finally {
                     supervisor.beginClosing()
                     if (proc.isAlive) supervisor.terminateAndReap(proc) else supervisor.reapProcess(proc)
                     supervisor.unregisterProcess(proc)
                 }
-                if (movedByRoot) return true
+                if (bridgeResult.ok) {
+                    return HandoffMoveOutcome(
+                        moved = true,
+                        method = HANDOFF_METHOD_ROOT_BRIDGE,
+                        detail = "source=${bridgeResult.source} taskId=${bridgeResult.taskId}",
+                    )
+                }
+                diagnostics += "root_bridge=${formatMoveFailure(bridgeResult)}"
+            } else {
+                diagnostics += "root_bridge=PROCESS_START_FAILED"
             }
         }
 
         // 3. 兜底：以 SINGLE_TOP + NEW_TASK 在 DEFAULT_DISPLAY 唤起该应用
         if (packageName.isNotBlank()) {
-            return runCatching {
+            val fallbackError = runCatching {
                 val intent = context.packageManager.getLaunchIntentForPackage(packageName)
                     ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    ?: return@runCatching false
+                    ?: return@runCatching "NO_LAUNCH_INTENT"
                 val options = ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY)
                 context.startActivity(intent, options.toBundle())
-                true
-            }.getOrDefault(false)
+                null
+            }.getOrElse { throwable -> throwable.safeLogType() }
+            if (fallbackError == null) {
+                return HandoffMoveOutcome(
+                    moved = true,
+                    method = HANDOFF_METHOD_LAUNCH_FALLBACK,
+                    detail = diagnostics.joinToString(";"),
+                )
+            }
+            diagnostics += "fallback=$fallbackError"
+        } else {
+            diagnostics += "fallback=EMPTY_PACKAGE"
         }
-        return false
+        return HandoffMoveOutcome(
+            moved = false,
+            method = HANDOFF_METHOD_FAILED,
+            detail = diagnostics.joinToString(";"),
+        )
     }
+
+    private fun formatMoveFailure(result: VirtualDisplayTaskMover.MoveResult): String =
+        if (result.errorType.isNotBlank()) "${result.code}(${result.errorType})" else result.code
+
+    private const val HANDOFF_ANIMATION_MS = 280L
+    private const val HANDOFF_FALLBACK_SETTLE_MS = 260L
+    private const val HANDOFF_METHOD_IN_PROCESS = "in_process"
+    private const val HANDOFF_METHOD_ROOT_BRIDGE = "root_bridge"
+    private const val HANDOFF_METHOD_LAUNCH_FALLBACK = "launch_fallback"
+    private const val HANDOFF_METHOD_FAILED = "failed"
 
     private fun mutePackageAudioFocusIfPossible(
         context: Context,
