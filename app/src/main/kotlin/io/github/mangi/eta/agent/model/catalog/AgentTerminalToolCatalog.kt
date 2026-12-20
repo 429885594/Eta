@@ -10,7 +10,7 @@ internal object AgentTerminalToolCatalog {
         tools.put(
             AgentToolSchema.function(
                 name = "terminal",
-                description = "执行 Shell 命令，直接提供 command 即可。默认环境、身份和工作目录见本次运行上下文。" +
+                description = "执行 Shell 命令。action=exec（默认）时必须提供非空字符串 command，否则不会执行。默认环境、身份和工作目录见本次运行上下文。" +
                     "需要保留 cd、环境变量等 Shell 状态时，先 action=open，再通过 session_id 执行命令，最后 action=close。" +
                     "单次命令结束后进程会回收，勿用 & 挂后台；耗时或后台命令使用 terminal_job，跨运行的后台服务使用 terminal_daemon。" +
                     "已知文件的读写、编辑和搜索优先使用对应文件工具。",

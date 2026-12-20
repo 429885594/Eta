@@ -188,6 +188,22 @@ class RootShellTerminalControllerTest {
     }
 
     @Test
+    fun execAcceptsCommonCommandAliasesAndReportsReceivedKeys() {
+        val controller = RootShellTerminalController(NoopLogger, rootAvailable = { false })
+        try {
+            val viaCmd = JSONObject(controller.executeTool("terminal", JSONObject()
+                .put("action", "exec").put("identity", "user")
+                .put("cwd", temporaryFolder.root.path).put("cmd", "printf alias")))
+            assertTrue(viaCmd.toString(), viaCmd.getBoolean("ok"))
+            assertEquals("alias", viaCmd.getString("stdout"))
+            val missing = JSONObject(controller.executeTool("terminal", JSONObject()
+                .put("action", "exec").put("identity", "user").put("foo", "bar")))
+            assertFalse(missing.optBoolean("ok", false))
+            assertTrue(missing.toString(), missing.getString("message").contains("foo"))
+        } finally { controller.closeAll() }
+    }
+
+    @Test
     fun execAcceptsCommandAsStringArray() {
         val controller = RootShellTerminalController(NoopLogger, rootAvailable = { false })
         try {

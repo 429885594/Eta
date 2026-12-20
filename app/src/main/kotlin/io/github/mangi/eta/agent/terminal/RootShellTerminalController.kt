@@ -67,7 +67,7 @@ internal class RootShellTerminalController(
         "exec" -> {
             val command = args.commandText()
             if (command.isBlank()) {
-                errorJson("INVALID_ARGUMENT", "command 缺失或为空：请在 command 字段提供要执行的命令文本")
+                errorJson("INVALID_ARGUMENT", args.missingCommandMessage())
             } else {
                 execInTerminal(
                     command = command,
@@ -95,7 +95,7 @@ internal class RootShellTerminalController(
                 environmentPreflight(identity, environment)?.let { return it }
                 val cwd = normalizeCwd(args.optString("cwd").ifBlank { null }, environment, identity)
                 val command = args.commandText()
-                if (command.isBlank()) return errorJson("INVALID_ARGUMENT", "command 缺失或为空：请在 command 字段提供要执行的命令文本")
+                if (command.isBlank()) return errorJson("INVALID_ARGUMENT", args.missingCommandMessage())
                 jobs.start(launcher, command, cwd, identity, environment,
                     args.optString("description", "后台命令"), args.optLong("timeout_ms", 600_000))
             }
@@ -847,8 +847,23 @@ internal class RootShellTerminalController(
  * 宽松读取 command：字符串直接用；字符串数组按空格拼接；null/对象/缺失返回空串，
  * 交给调用方返回 INVALID_ARGUMENT。避免 Android org.json 把 JSON null 变成字面量 "null" 去执行。
  */
-private fun JSONObject.commandText(): String = when (val value = opt("command")) {
-    is String -> value
-    is JSONArray -> (0 until value.length()).mapNotNull { value.opt(it) as? String }.joinToString(" ")
-    else -> ""
+private val COMMAND_ALIASES = listOf("command", "cmd", "commands", "script", "shell", "code", "input", "command_line", "cmdline")
+
+private fun JSONObject.commandText(): String {
+    for (key in COMMAND_ALIASES) {
+        val text = when (val value = opt(key)) {
+            is String -> value
+            is JSONArray -> (0 until value.length()).mapNotNull { value.opt(it) as? String }.joinToString(" ")
+            else -> ""
+        }
+        if (text.isNotBlank()) return text
+    }
+    return ""
+}
+
+/** 给模型的空命令错误：带上它实际传了哪些字段，方便它自我纠正，也方便排查。 */
+private fun JSONObject.missingCommandMessage(): String {
+    val keys = keys().asSequence().toList().sorted()
+    return "command 缺失或为空：必须在 command 字段提供要执行的 Shell 命令文本（字符串）。本次收到的字段：" +
+        (if (keys.isEmpty()) "（无）" else keys.joinToString(","))
 }
