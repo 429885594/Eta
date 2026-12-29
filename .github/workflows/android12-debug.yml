@@ -58,6 +58,7 @@ jobs:
           --tests "io.github.mangi.eta.agent.inspect.*"
           --tests "io.github.mangi.eta.config.PrefsDefaultsTest"
           --tests "io.github.mangi.eta.ui.navigation.AppRouteSerializationTest"
+          --tests "io.github.mangi.eta.ui.components.chat.ChatHistoryPagingTest"
           :app:assembleDebug
 
       - name: 上传 APK
