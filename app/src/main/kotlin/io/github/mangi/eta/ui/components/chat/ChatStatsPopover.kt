@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -431,10 +432,14 @@ internal fun ContextUsageStatsPopoverPopup(
         }
     }
     val overlayBackdrop = currentGlassOverlayBackdrop()
+    // TopLayer 的 entry.content 是普通快照：调用侧组合被销毁重建后（如会话切换期间输入区走 loading 分支），
+    // 宿主可能一直持有旧 lambda，show=true 不再重组，弹层永久卡在关闭态（#455）。
+    // 用 rememberUpdatedState 让 content 自身订阅 show，不依赖父级把新 lambda 写回 entry。
+    val currentShow by rememberUpdatedState(show)
     if (anchor != null && anchorContent != null && overlayBackdrop != null) {
         TopLayer {
             GlassTransformPopup(
-                show = show,
+                show = currentShow,
                 onDismissRequest = onDismissRequest,
                 anchor = anchor,
                 backdrop = overlayBackdrop,

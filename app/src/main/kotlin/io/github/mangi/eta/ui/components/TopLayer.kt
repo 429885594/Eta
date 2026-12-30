@@ -41,6 +41,10 @@ internal class TopLayerEntry {
 
 /**
  * 将 [content] 提升到最近的 [TopLayerHost] 渲染；在独立测试等无顶层宿主的环境中回退为原地全尺寸容器。
+ *
+ * 注意：[content] 只在调用点所在组合重组时写回 entry。若调用侧组合被销毁重建（如转场期间走 loading 分支），
+ * 宿主可能继续持有旧 lambda，此时仅改变外部状态不会让弹层重组。内容依赖可变状态时，请在 content 内用
+ * `rememberUpdatedState` 读取该状态（见 #455），不要依赖父级重新传入新 lambda。
  */
 @Composable
 internal fun TopLayer(content: @Composable BoxScope.() -> Unit) {
