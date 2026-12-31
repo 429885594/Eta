@@ -94,7 +94,7 @@ android {
 
     buildTypes {
         debug {
-            applicationIdSuffix = ".debug"
+            // android12-root: 不加 .debug 包名后缀，保持与已装版本同包名以便覆盖安装并沿用 LSPosed 作用域与数据
             // 版本名带构建类型标记，设置页与 APK 文件名据此区分 Debug 包
             versionNameSuffix = "-debug" + buildMetadataSuffix
             // CI 或本地提供发布证书时复用固定签名，确保 Debug 包可连续覆盖安装
