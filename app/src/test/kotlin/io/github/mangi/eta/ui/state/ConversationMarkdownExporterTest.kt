@@ -7,6 +7,7 @@ import io.github.mangi.eta.agent.terminal.files.DiffLine
 import io.github.mangi.eta.agent.terminal.files.DiffLineKind
 import io.github.mangi.eta.agent.terminal.files.FileActivityPayload
 import io.github.mangi.eta.ui.model.AgentMessageUi
+import io.github.mangi.eta.ui.model.ModelRetryInfoUi
 import io.github.mangi.eta.ui.model.RunTraceMessageUi
 import io.github.mangi.eta.ui.model.SuggestionChipsMessageUi
 import io.github.mangi.eta.ui.model.SystemNoticeCode
@@ -257,5 +258,57 @@ class ConversationMarkdownExporterTest {
         assertTrue(exported.contains("```diff"))
         assertTrue(exported.contains("+ val x = 2"))
         assertFalse(exported.contains(FileActivityPayload.SCHEMA_V1))
+    }
+
+    @Test
+    fun exportFormatsToolImageActivityPayloadInsteadOfRawJson() {
+        val payload = io.github.mangi.eta.agent.media.ToolImageActivityPayload(
+            serverName = "PlaywrightMCP",
+            toolName = "screenshot",
+            toolTitle = "网页截图",
+            images = listOf(
+                io.github.mangi.eta.agent.media.ToolImageActivityPayload.ToolImageItem(
+                    id = "mcpimg_1",
+                    filePath = "/files/mcp_tool_images/mcpimg_1.png",
+                    width = 1280,
+                    height = 720,
+                ),
+            ),
+        )
+        val message = ToolActivityMessageUi(
+            id = "mcp-img-1",
+            toolName = "mcp_pw_screenshot",
+            status = ToolActivityStatusUi.Success,
+            argumentsSummary = "调用 MCP 工具",
+            command = payload.encode(),
+            resultSummary = "1 张图片",
+            imageCount = 1,
+        )
+
+        val exported = ConversationMarkdownExporter.export("t", listOf(message), labels)
+
+        assertTrue(exported.contains("PlaywrightMCP · 网页截图 · 1 image"))
+        assertFalse(exported.contains(io.github.mangi.eta.agent.media.ToolImageActivityPayload.SCHEMA_V1))
+        assertFalse(exported.contains("mcp_tool_images"))
+    }
+
+    @Test
+    fun exportOmitsRecoveredModelRetryNotice() {
+        val messages = listOf(
+            UserMessageUi(id = "u1", content = "你好"),
+            SystemNoticeMessageUi(
+                id = "retry-1",
+                code = SystemNoticeCode.ModelRetry,
+                detail = "模型请求暂时中断",
+                retryInfo = ModelRetryInfoUi(attempt = 2, maxAttempts = 8, delayMs = 4_000, recovered = true),
+            ),
+            AgentMessageUi(id = "a1", content = "最终回答"),
+        )
+
+        val exported = ConversationMarkdownExporter.export("t", messages, labels)
+
+        assertFalse(exported.contains("Retrying"))
+        assertFalse(exported.contains("模型请求暂时中断"))
+        assertTrue(exported.contains("最终回答"))
     }
 }

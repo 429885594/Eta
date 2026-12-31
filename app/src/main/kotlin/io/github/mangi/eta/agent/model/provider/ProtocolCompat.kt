@@ -4,6 +4,7 @@ import io.github.mangi.eta.agent.model.ProviderReplayOrigin
 import io.github.mangi.eta.data.model.ProviderSourceTypes
 import io.github.mangi.eta.data.model.ReasoningEffort
 import io.github.mangi.eta.data.provider.ProviderConnectionProfile
+import io.github.mangi.eta.data.provider.GeminiModelCapabilities
 import io.github.mangi.eta.data.provider.ProviderSourceRegistry
 import kotlin.math.ceil
 import kotlin.math.max
@@ -120,9 +121,8 @@ internal object ProtocolCompat {
     private const val MIN_CLAMPED_MAX_TOKENS = 1_024
     const val OPENAI_RESPONSES_MIN_OUTPUT_TOKENS = 16
 
-    private val GEMINI_LEVEL_MODEL_REGEX = Regex(
-        """gemini-3(?:\.\d+)?-(?:pro|flash)|gemini(?:-live)?-([4-9]|\d{2,})|gemma-?4""",
-    )
+    // 仅旧代 Gemini 1.x / 2.x（如 2.5）使用 thinkingBudget，新一代及未来新命名模型默认使用离散 thinkingLevel。
+    private val GEMINI_BUDGET_MODEL_REGEX = Regex("""gemini-(?:1(?:\.\d+)?|2(?:\.\d+)?)\b""")
 
     private val DEEPSEEK_CHAT_EFFORT_MAP = mapOf(
         ReasoningEffort.LOW to ReasoningEffort.LOW,
@@ -189,7 +189,13 @@ internal object ProtocolCompat {
             config.effectiveReasoningEffort != ReasoningEffort.OFF
         val rawDefaultMaxTokens = knownOutput?.coerceAtMost(ANTHROPIC_LARGE_MAX_TOKENS) ?: if (
             hasActiveReasoning ||
-            normalizedModel in setOf("claude-fable-5-1", "claude-opus-5-5") ||
+            normalizedModel in setOf(
+                "claude-fable-5-1",
+                "claude-fable-5-2",
+                "claude-opus-5-5",
+                "claude-opus-5-6",
+                "claude-sonnet-5-6",
+            ) ||
             normalizedModel.startsWith("claude-mythos")
         ) {
             ANTHROPIC_ADAPTIVE_DEFAULT_MAX_TOKENS
@@ -302,7 +308,7 @@ internal object ProtocolCompat {
                     label = "百炼 Qwen",
                     format = OpenAiChatThinkingFormat.QWEN_BUDGET,
                 )
-                model.startsWith("qwen3.8-") -> DialectSpec(
+                model.startsWith("qwen3.8-") || model.startsWith("qwen4-") -> DialectSpec(
                     label = "百炼 Qwen",
                     format = OpenAiChatThinkingFormat.OPENAI_EFFORT,
                     clearBudgetField = true,
@@ -348,6 +354,10 @@ internal object ProtocolCompat {
                 effortMap = emptyMap(),
             )
             ProviderSourceTypes.MOONSHOT -> when {
+                model.startsWith("kimi-k3.2") -> DialectSpec(
+                    label = "Kimi K3",
+                    format = OpenAiChatThinkingFormat.OPENAI_EFFORT,
+                )
                 model.startsWith("kimi-k3") -> DialectSpec(
                     label = "Kimi K3",
                     format = OpenAiChatThinkingFormat.OPENAI_EFFORT,
@@ -374,10 +384,21 @@ internal object ProtocolCompat {
                 format = OpenAiChatThinkingFormat.THINKING_TOGGLE,
                 effortMap = emptyMap(),
             )
-            ProviderSourceTypes.MINIMAX -> DialectSpec(
-                label = "MiniMax",
-                format = OpenAiChatThinkingFormat.UNSUPPORTED,
-            )
+            ProviderSourceTypes.MINIMAX -> when {
+                model.startsWith("minimax-m4") || model.startsWith("minimax-m3.1") -> DialectSpec(
+                    label = "MiniMax",
+                    format = OpenAiChatThinkingFormat.OPENAI_EFFORT,
+                )
+                "deepseek" in model -> DialectSpec(
+                    label = "MiniMax",
+                    format = OpenAiChatThinkingFormat.THINKING_TOGGLE,
+                    effortMap = emptyMap(),
+                )
+                else -> DialectSpec(
+                    label = "MiniMax",
+                    format = OpenAiChatThinkingFormat.UNSUPPORTED,
+                )
+            }
             ProviderSourceTypes.OPENROUTER -> DialectSpec(
                 label = "OpenRouter",
                 format = OpenAiChatThinkingFormat.OPENROUTER_OBJECT,
@@ -481,16 +502,13 @@ internal object ProtocolCompat {
 
     fun geminiGenerateContent(config: AgentModelClient.ModelConfig): GeminiGenerateContentProtocolCompat {
         val resolvedSource = sourceType(config)
-        val normalizedModel = config.model.trim().lowercase()
-            .removePrefix("publishers/google/models/")
-            .removePrefix("models/")
-        val usesLevel = normalizedModel == "gemini-flash-latest" ||
-            normalizedModel == "gemini-flash-lite-latest" ||
-            GEMINI_LEVEL_MODEL_REGEX.containsMatchIn(normalizedModel)
+        val normalizedModel = GeminiModelCapabilities.normalize(config.model)
+        val usesBudget = config.reasoningCapabilities?.supportsBudget == true ||
+            GEMINI_BUDGET_MODEL_REGEX.containsMatchIn(normalizedModel)
         return GeminiGenerateContentProtocolCompat(
             sourceType = resolvedSource,
             supportsTemperature = config.supportsTemperature != false,
-            usesDiscreteThinkingLevel = usesLevel,
+            usesDiscreteThinkingLevel = !usesBudget,
         )
     }
 
@@ -526,20 +544,23 @@ internal object ProtocolCompat {
             model.startsWith("gpt-5") || model.startsWith("gpt-6") || model.startsWith("o")
         ProviderSourceTypes.ANTHROPIC -> model.startsWith("claude-")
         ProviderSourceTypes.BAILIAN ->
-            model.startsWith("qwen3.7-") ||
+            model.startsWith("qwen4-") ||
+                model.startsWith("qwen3.7-") ||
                 model.startsWith("qwen3.8-") ||
                 model.startsWith("kimi-") ||
                 "deepseek" in model
         ProviderSourceTypes.DEEPSEEK -> true
-        ProviderSourceTypes.VOLCENGINE -> model.startsWith("doubao-seed-")
+        ProviderSourceTypes.VOLCENGINE -> model.startsWith("doubao-seed-") || "deepseek" in model
         ProviderSourceTypes.ZHIPU ->
             model.startsWith("glm-5") ||
                 model.startsWith("glm-4.7") ||
                 model.startsWith("glm-4.6") ||
                 model.startsWith("glm-4.5")
-        ProviderSourceTypes.HUNYUAN -> model == "hy4" || model.startsWith("hy4-")
+        ProviderSourceTypes.HUNYUAN -> model == "hy4" || model.startsWith("hy4-") || "deepseek" in model
         ProviderSourceTypes.MOONSHOT -> model.startsWith("kimi-")
         ProviderSourceTypes.MIMO -> model.startsWith("mimo-v2.5") || model.startsWith("mimo-v2.6")
+        ProviderSourceTypes.MINIMAX ->
+            model.startsWith("minimax-m4") || model.startsWith("minimax-m3.1") || "deepseek" in model
         ProviderSourceTypes.STEPFUN ->
             model == "step-5-preview" ||
                 model == "step-3.7-flash" ||

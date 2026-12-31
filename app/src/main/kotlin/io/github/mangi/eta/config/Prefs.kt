@@ -2,6 +2,7 @@ package io.github.mangi.eta.config
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.SystemClock
 import io.github.libxposed.service.XposedService
 import io.github.mangi.eta.agent.context.PersonalSearchTools
 import io.github.mangi.eta.agent.model.catalog.AgentFileToolCatalog
@@ -55,6 +56,10 @@ internal object Prefs {
         const val AGENT_APP_INSPECT_ALLOW_SECURE_WINDOW = "agent_app_inspect_allow_secure_window"
         const val AGENT_APP_INSPECT_REDACT_SENSITIVE_FIELDS = "agent_app_inspect_redact_sensitive_fields"
         const val AGENT_APP_INSPECT_BLOCKED_PACKAGES_JSON = "agent_app_inspect_blocked_packages_json"
+        const val AGENT_MIND_ENABLED = "agent_mind_enabled"
+        const val AGENT_MIND_MULTI_SOURCE_ENABLED = "agent_mind_multi_source_enabled"
+        const val AGENT_MIND_PROACTIVE_NOTIFICATIONS_ENABLED = "agent_mind_proactive_notifications_enabled"
+        const val AGENT_MIND_EXCLUDED_PACKAGES_JSON = "agent_mind_excluded_packages_json"
         const val AGENT_RUNTIME_CONFIG_JSON = "agent_runtime_config_json"
         const val AGENT_DISABLED_TOOLS_JSON = "agent_disabled_tools_json"
 
@@ -77,6 +82,9 @@ internal object Prefs {
             AGENT_APP_INSPECT_ADVANCED_RISK_ACCEPTED to false,
             AGENT_APP_INSPECT_ALLOW_SECURE_WINDOW to false,
             AGENT_APP_INSPECT_REDACT_SENSITIVE_FIELDS to true,
+            AGENT_MIND_ENABLED to true,
+            AGENT_MIND_MULTI_SOURCE_ENABLED to true,
+            AGENT_MIND_PROACTIVE_NOTIFICATIONS_ENABLED to true,
         )
 
         /** 由 Eta Runtime 最终裁决、不要求 Xposed 框架在线的开关。 */
@@ -94,6 +102,9 @@ internal object Prefs {
             AGENT_APP_INSPECT_ADVANCED_RISK_ACCEPTED,
             AGENT_APP_INSPECT_ALLOW_SECURE_WINDOW,
             AGENT_APP_INSPECT_REDACT_SENSITIVE_FIELDS,
+            AGENT_MIND_ENABLED,
+            AGENT_MIND_MULTI_SOURCE_ENABLED,
+            AGENT_MIND_PROACTIVE_NOTIFICATIONS_ENABLED,
         )
 
         val LOCAL_AGENT_STRING_DEFAULTS: Map<String, String> = mapOf(
@@ -105,6 +116,16 @@ internal object Prefs {
     /** Hook 进程缓存的只读 remote preferences，由 ModuleMain 在 onModuleLoaded 注入。 */
     @Volatile
     private var remote: SharedPreferences? = null
+
+    /** system_server 进程内经直连控制广播更新的实时助理配置覆写，用于兜底远端推送失步。 */
+    @Volatile
+    private var livePowerAssistantTarget: PowerAssistantTarget? = null
+
+    @Volatile
+    private var liveAssistantAutoConfig: Boolean? = null
+
+    @Volatile
+    private var lastLiveAssistantSyncUptimeMs: Long = 0L
 
     @Volatile
     private var localAgent: SharedPreferences? = null
@@ -129,6 +150,46 @@ internal object Prefs {
     /** Hook 进程调用：缓存框架提供的只读 SharedPreferences。 */
     fun attachRemote(prefs: SharedPreferences?) {
         remote = prefs
+        livePowerAssistantTarget = null
+        liveAssistantAutoConfig = null
+        lastLiveAssistantSyncUptimeMs = 0L
+    }
+
+    /**
+     * system_server 收到经认证的直连同步广播后即时生效，
+     * 避免热更新或框架推送异常导致电源键热路径与默认助理校正继续读到旧快照。
+     */
+    fun applyLiveAssistantSelection(
+        target: PowerAssistantTarget,
+        autoConfig: Boolean,
+        nowUptimeMs: Long = SystemClock.uptimeMillis(),
+    ) {
+        livePowerAssistantTarget = target
+        liveAssistantAutoConfig = autoConfig
+        lastLiveAssistantSyncUptimeMs = nowUptimeMs
+    }
+
+    /**
+     * 当 RemotePreferences 自身仍能正常回调时，在防乱序窗口之外放开对应键的实时覆写，
+     * 保持双通道长期一致，同时避免延迟到达的旧 oneway 推送覆盖较新的直连切换。
+     */
+    fun onRemoteAssistantPreferenceChanged(
+        key: String?,
+        nowUptimeMs: Long = SystemClock.uptimeMillis(),
+    ): Boolean {
+        val lastSync = lastLiveAssistantSyncUptimeMs
+        if (lastSync > 0L && nowUptimeMs - lastSync in 0L until LIVE_ASSISTANT_OVERRIDE_GRACE_MS) {
+            return false
+        }
+        when (key) {
+            Keys.POWER_KEY_ASSISTANT_TARGET -> livePowerAssistantTarget = null
+            Keys.ASSISTANT_AUTO_CONFIG -> liveAssistantAutoConfig = null
+            null -> {
+                livePowerAssistantTarget = null
+                liveAssistantAutoConfig = null
+            }
+        }
+        return true
     }
 
     /** Hook 进程监听框架下发的配置变化；listener 必须由调用方在进程生命周期内强引用。 */
@@ -143,6 +204,9 @@ internal object Prefs {
      * 默认值与设置页展示保持一致。
      */
     fun isEnabled(key: String): Boolean {
+        if (key == Keys.ASSISTANT_AUTO_CONFIG) {
+            liveAssistantAutoConfig?.let { return it }
+        }
         val default = Keys.BOOLEAN_DEFAULTS[key] ?: true
         val preferences = if (key in Keys.LOCAL_AGENT_KEYS) localAgent ?: remote else remote
         return preferences?.getBoolean(key, default) ?: default
@@ -169,7 +233,8 @@ internal object Prefs {
         return ReasoningEffort.fromWireValue(raw) ?: ReasoningEffort.DEFAULT
     }
 
-    fun powerAssistantTarget(): PowerAssistantTarget = powerAssistantTarget(remote)
+    fun powerAssistantTarget(): PowerAssistantTarget =
+        livePowerAssistantTarget ?: powerAssistantTarget(remote)
 
     fun powerAssistantTarget(preferences: SharedPreferences?): PowerAssistantTarget {
         val persistedValue = runCatching {
@@ -303,8 +368,70 @@ internal object Prefs {
                 }
             }
         }
+        when {
+            local.contains(Keys.AGENT_MIND_EXCLUDED_PACKAGES_JSON) -> {
+                remoteEditor.putString(
+                    Keys.AGENT_MIND_EXCLUDED_PACKAGES_JSON,
+                    local.getString(Keys.AGENT_MIND_EXCLUDED_PACKAGES_JSON, "[]"),
+                )
+                updateRemote = true
+            }
+            remotePreferences.contains(Keys.AGENT_MIND_EXCLUDED_PACKAGES_JSON) -> {
+                localEditor.putString(
+                    Keys.AGENT_MIND_EXCLUDED_PACKAGES_JSON,
+                    remotePreferences.getString(Keys.AGENT_MIND_EXCLUDED_PACKAGES_JSON, "[]"),
+                )
+                updateLocal = true
+            }
+        }
         if (updateLocal) localEditor.commit()
         if (updateRemote) runCatching { remoteEditor.commit() }
+    }
+
+    fun isMindEnabled(): Boolean = isEnabled(Keys.AGENT_MIND_ENABLED)
+
+    fun isMindMultiSourceEnabled(): Boolean = isEnabled(Keys.AGENT_MIND_MULTI_SOURCE_ENABLED)
+
+    fun isMindProactiveNotificationsEnabled(): Boolean =
+        isEnabled(Keys.AGENT_MIND_PROACTIVE_NOTIFICATIONS_ENABLED)
+
+    fun mindExcludedPackages(
+        preferences: SharedPreferences? = localAgent ?: remote,
+    ): Set<String> {
+        val prefs = preferences ?: return DEFAULT_MIND_EXCLUDED_PACKAGES
+        if (!prefs.contains(Keys.AGENT_MIND_EXCLUDED_PACKAGES_JSON)) {
+            return DEFAULT_MIND_EXCLUDED_PACKAGES
+        }
+        val raw = runCatching {
+            prefs.getString(Keys.AGENT_MIND_EXCLUDED_PACKAGES_JSON, null)
+        }.getOrNull() ?: return DEFAULT_MIND_EXCLUDED_PACKAGES
+        return runCatching {
+            val array = JSONArray(raw)
+            buildSet(array.length()) {
+                for (index in 0 until array.length()) {
+                    val pkg = array.optString(index).trim()
+                    if (pkg.isNotEmpty()) add(pkg)
+                }
+            }
+        }.getOrDefault(DEFAULT_MIND_EXCLUDED_PACKAGES)
+    }
+
+    fun syncMindPreferences(
+        enabled: Boolean,
+        multiSourceEnabled: Boolean,
+        proactiveNotificationsEnabled: Boolean,
+        excludedPackages: Set<String>,
+    ) {
+        val local = localAgent ?: return
+        local.edit()
+            .putBoolean(Keys.AGENT_MIND_ENABLED, enabled)
+            .putBoolean(Keys.AGENT_MIND_MULTI_SOURCE_ENABLED, multiSourceEnabled)
+            .putBoolean(Keys.AGENT_MIND_PROACTIVE_NOTIFICATIONS_ENABLED, proactiveNotificationsEnabled)
+            .putString(
+                Keys.AGENT_MIND_EXCLUDED_PACKAGES_JSON,
+                JSONArray(excludedPackages.sorted()).toString(),
+            )
+            .apply()
     }
 
     /** 将运行时工具名映射为工具列表中的主开关标识，确保同一能力的不同动作变体受同一开关约束。 */
@@ -411,6 +538,7 @@ internal object Prefs {
             migratedDisabled += AgentTerminalToolCatalog.names
             migratedDisabled += AgentFileToolCatalog.names
             migratedDisabled += "read_image"
+            migratedDisabled += "show_image"
         }
         if (Keys.AGENT_DEVICE_DIRECT_TOOLS in disabledLegacyGroups) {
             migratedDisabled += AgentPhoneToolCatalog.direct
@@ -457,6 +585,7 @@ internal object Prefs {
     }
 
     private const val LEGACY_AGENT_THINKING_ENABLED = "agent_thinking_enabled"
+    private const val LIVE_ASSISTANT_OVERRIDE_GRACE_MS = 2_000L
 
     private val LEGACY_TOOL_GROUP_KEYS = listOf(
         Keys.AGENT_TERMINAL_TOOLS,
@@ -465,4 +594,7 @@ internal object Prefs {
         Keys.AGENT_DEVICE_SENSITIVE_READ_TOOLS,
         Keys.AGENT_DEVICE_SENSITIVE_ACTION_TOOLS,
     )
+
+    val DEFAULT_MIND_EXCLUDED_PACKAGES: Set<String> =
+        io.github.mangi.eta.data.mind.MindSettings.DEFAULT_EXCLUDED_PACKAGES
 }

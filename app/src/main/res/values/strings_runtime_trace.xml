@@ -20,6 +20,8 @@
     <string name="trace_arg_get_clipboard">Read clipboard</string>
     <string name="trace_arg_search_apps">Search apps</string>
     <string name="trace_arg_launch_app">Open app</string>
+    <string name="trace_arg_app_functions_list">Discover AppFunctions</string>
+    <string name="trace_arg_app_functions_execute">Call AppFunction</string>
     <string name="trace_arg_present_to_user">Present to main screen</string>
     <string name="trace_arg_get_current_context">Read time &amp; location</string>
     <string name="trace_arg_observe_screen">Observe screen</string>
@@ -39,6 +41,7 @@
     <string name="trace_arg_wait_for_package">Wait for app</string>
     <string name="trace_arg_open_system_panel">Open system panel</string>
     <string name="trace_arg_read_image">View image</string>
+    <string name="trace_arg_show_image">Show image</string>
     <string name="trace_arg_edit_image">Edit image</string>
     <string name="trace_arg_generate_image">Generate image</string>
     <string name="trace_arg_image_count">%1$s · %2$d images</string>
@@ -223,6 +226,7 @@
         <item quantity="other">Generated %1$d images</item>
     </plurals>
     <string name="trace_res_image_gen_done">Image generation completed</string>
+    <string name="trace_res_image_shown">Image shown</string>
     <string name="trace_res_done">Done</string>
     <string name="trace_res_failed">Failed</string>
     <string name="trace_res_saved">Saved</string>
@@ -299,6 +303,10 @@
         <item quantity="one">Found %1$d app</item>
         <item quantity="other">Found %1$d apps</item>
     </plurals>
+    <plurals name="trace_res_app_functions_found">
+        <item quantity="one">Found %1$d AppFunction</item>
+        <item quantity="other">Found %1$d AppFunctions</item>
+    </plurals>
     <plurals name="trace_res_candidates">
         <item quantity="one">%1$d candidate</item>
         <item quantity="other">%1$d candidates</item>
@@ -315,7 +323,6 @@
         <item quantity="one">%1$d image</item>
         <item quantity="other">%1$d images</item>
     </plurals>
-    <string name="trace_res_has_more">More available</string>
     <string name="trace_res_partial_scope">Limited scope</string>
     <string name="trace_res_truncated">Truncated</string>
     <string name="trace_res_launch_unconfirmed">Launch requested; unconfirmed</string>

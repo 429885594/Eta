@@ -20,6 +20,8 @@
     <string name="trace_arg_get_clipboard">读取剪贴板</string>
     <string name="trace_arg_search_apps">搜索应用</string>
     <string name="trace_arg_launch_app">打开应用</string>
+    <string name="trace_arg_app_functions_list">发现 AppFunctions</string>
+    <string name="trace_arg_app_functions_execute">调用 AppFunction</string>
     <string name="trace_arg_present_to_user">呈现到主屏</string>
     <string name="trace_arg_get_current_context">读取时间与位置</string>
     <string name="trace_arg_observe_screen">观察屏幕</string>
@@ -39,6 +41,7 @@
     <string name="trace_arg_wait_for_package">等待应用就绪</string>
     <string name="trace_arg_open_system_panel">打开系统面板</string>
     <string name="trace_arg_read_image">查看图片</string>
+    <string name="trace_arg_show_image">展示图片</string>
     <string name="trace_arg_edit_image">编辑图片</string>
     <string name="trace_arg_generate_image">生成图片</string>
     <string name="trace_arg_image_count">%1$s · %2$d 张</string>
@@ -47,7 +50,7 @@
     <string name="trace_arg_fetch_url">读取网页</string>
     <string name="trace_arg_fetch_continue">继续读取网页</string>
     <string name="trace_arg_terminal_async">后台</string>
-    <string name="trace_arg_read_history">读取当前会话历史</string>
+    <string name="trace_arg_read_history">读取会话历史</string>
     <string name="trace_arg_memory_fallback">记忆</string>
     <string name="trace_arg_skills_list">查看技能列表</string>
     <string name="trace_arg_skills_read">读取技能</string>
@@ -220,6 +223,7 @@
         <item quantity="other">已生成 %1$d 张图片</item>
     </plurals>
     <string name="trace_res_image_gen_done">图片生成完成</string>
+    <string name="trace_res_image_shown">已展示图片</string>
     <string name="trace_res_done">完成</string>
     <string name="trace_res_failed">失败</string>
     <string name="trace_res_saved">已保存</string>
@@ -285,6 +289,9 @@
     <plurals name="trace_res_search_apps_found">
         <item quantity="other">已找到 %1$d 个应用</item>
     </plurals>
+    <plurals name="trace_res_app_functions_found">
+        <item quantity="other">已发现 %1$d 个 AppFunction</item>
+    </plurals>
     <plurals name="trace_res_candidates">
         <item quantity="other">%1$d 个候选</item>
     </plurals>
@@ -297,7 +304,6 @@
     <plurals name="trace_res_image_count">
         <item quantity="other">%1$d 张图片</item>
     </plurals>
-    <string name="trace_res_has_more">还有更多</string>
     <string name="trace_res_partial_scope">采集范围有限</string>
     <string name="trace_res_truncated">已截断</string>
     <string name="trace_res_launch_unconfirmed">已请求打开，待确认</string>

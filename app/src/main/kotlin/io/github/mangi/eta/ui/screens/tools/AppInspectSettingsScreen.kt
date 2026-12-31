@@ -67,10 +67,10 @@ import top.yukonga.miuix.kmp.glass.GlassDialog
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.symbol.Error2
+import top.yukonga.miuix.kmp.icon.symbol.Error
 import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.Ok
-import top.yukonga.miuix.kmp.icon.symbol.Security2
+import top.yukonga.miuix.kmp.icon.symbol.SecurityCheck
 import top.yukonga.miuix.kmp.icon.symbol.Tune
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 
@@ -382,7 +382,7 @@ internal fun AppInspectSettingsScreen(onBack: () -> Unit) {
                             InspectStatusBanner(
                                 text = msg,
                                 tint = if (ok) StatusSuccess else StatusError,
-                                icon = if (ok) rememberSymbolPainter(MiuixIcons.Symbol.Ok) else rememberSymbolPainter(MiuixIcons.Symbol.Error2),
+                                icon = if (ok) rememberSymbolPainter(MiuixIcons.Symbol.Ok) else rememberSymbolPainter(MiuixIcons.Symbol.Error),
                             )
                         }
                     }
@@ -413,7 +413,7 @@ internal fun AppInspectSettingsScreen(onBack: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Security2),
+                    painter = rememberSymbolPainter(MiuixIcons.Symbol.SecurityCheck),
                     contentDescription = null,
                     tint = MiuixTheme.colorScheme.error,
                     modifier = Modifier.size(18.dp),

@@ -2,6 +2,7 @@ package io.github.mangi.eta.agent.subagent
 
 import io.github.mangi.eta.agent.imagegen.ImageGenToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentFileToolCatalog
+import io.github.mangi.eta.agent.model.catalog.AgentMindToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentPhoneToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentTerminalToolCatalog
 import io.github.mangi.eta.agent.roleplay.CharacterMemoryTools
@@ -9,6 +10,7 @@ import io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog
 import io.github.mangi.eta.agent.tool.AgentConsolidatedTools
 import io.github.mangi.eta.agent.tool.AgentToolRequirements
 import io.github.mangi.eta.agent.tool.ToolExecutionDecision
+import java.util.Locale
 import org.json.JSONObject
 
 /**
@@ -44,12 +46,14 @@ internal object SubagentToolGuard {
 
     private val ROOT_EXCLUSIVE_TOOLS: Set<String> = buildSet {
         add("memory_write")
+        addAll(AgentMindToolCatalog.writeNames)
         addAll(CharacterMemoryTools.NAMES.filter { it.endsWith("_write") })
         add("skills_install_from_github")
         add("terminal_daemon")
         addAll(ScheduledTaskToolCatalog.manageNames)
         addAll(ScheduledTaskToolCatalog.selfRunNames)
         addAll(ImageGenToolCatalog.names)
+        add("show_image")
     }
 
     fun evaluate(
@@ -114,6 +118,17 @@ internal object SubagentToolGuard {
                 return readonlyReject(
                     "browser_use($action)",
                     "只读取证模式下禁止在网页中输入或提交表单，仅允许导航、快照、提取正文、查找元素与滚动查阅",
+                )
+            }
+        }
+        if (normalized == "app_functions") {
+            val action = runCatching {
+                JSONObject(argumentsJson.ifBlank { "{}" }).optString("action").trim().lowercase(Locale.ROOT)
+            }.getOrDefault("")
+            if (action != "list") {
+                return readonlyReject(
+                    if (action.isEmpty()) normalized else "$normalized($action)",
+                    "只读取证模式下仅允许通过 app_functions(action=list) 发现 AppFunctions，禁止执行外部应用操作",
                 )
             }
         }

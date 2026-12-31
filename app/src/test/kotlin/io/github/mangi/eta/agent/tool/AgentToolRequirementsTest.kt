@@ -48,7 +48,7 @@ class AgentToolRequirementsTest {
         }
         assertTrue(required.isNotEmpty())
         assertTrue(required.none { it in projected.names() })
-        assertTrue(setOf("terminal", "terminal_job", "terminal_daemon", "read_file", "read_image", "observe_screen", "browser_use").all {
+        assertTrue(setOf("terminal", "terminal_job", "terminal_daemon", "read_file", "read_image", "show_image", "observe_screen", "browser_use").all {
             it in projected.names()
         })
         assertEquals("[\"user\"]", projected.properties("terminal").getJSONObject("identity").getJSONArray("enum").toString())
@@ -56,6 +56,7 @@ class AgentToolRequirementsTest {
         assertFalse(projected.properties("press_key").getJSONObject("button").getJSONArray("enum").toString().contains("PASTE"))
         assertFalse(projected.toString().contains("/data/local/tmp/eta"))
         assertFalse(projected.properties("read_image").getJSONObject("path").toString().contains("Root"))
+        assertFalse(projected.properties("show_image").getJSONObject("path").toString().contains("Root"))
     }
 
     @Test
@@ -100,6 +101,24 @@ class AgentToolRequirementsTest {
             .unavailableCode("search_bills"))
         assertEquals(null, AgentToolCapabilities(rootAvailable = true, colorOs = true, lsposedAvailable = false)
             .unavailableCode("search_bills"))
+    }
+
+    @Test
+    fun nonColorOsNarrowsPersonalSearchMatchEnumToNameOnly() {
+        val nonColorOsCatalog = AgentToolCatalog.build(
+            terminalTools = true, browserTools = true, deviceDirectTools = true,
+            deviceSensitiveReadTools = true, deviceSensitiveActionTools = true,
+            skillGitHubDiscovery = true, skillGitHubInstall = true, memoryTools = true,
+            capabilities = AgentToolCapabilities(rootAvailable = true, colorOs = false),
+        )
+        val matchEnum = nonColorOsCatalog.properties("personal_search")
+            .getJSONObject("match")
+            .getJSONArray("enum")
+        assertEquals(listOf("name"), (0 until matchEnum.length()).map { matchEnum.getString(it) })
+        val colorOsMatchEnum = catalog(root = true).properties("personal_search")
+            .getJSONObject("match")
+            .getJSONArray("enum")
+        assertEquals(listOf("name", "content"), (0 until colorOsMatchEnum.length()).map { colorOsMatchEnum.getString(it) })
     }
 
     private fun catalog(root: Boolean) = AgentToolCatalog.build(

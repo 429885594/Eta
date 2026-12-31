@@ -76,6 +76,23 @@ class VertexGenerateContentTest {
             ProviderUrls.vertexCountTokensUrl(scoped, "gemini-4-neon"),
         )
         assertEquals(
+            "https://aiplatform.googleapis.com/v1beta1/projects/my-proj/locations/global/publishers/google/models/gemini-helium:streamGenerateContent?alt=sse",
+            ProviderUrls.vertexStreamGenerateContentUrl(
+                GeminiProviderSetting.DEFAULT_VERTEX_BASE_URL,
+                "models/gemini-helium",
+                "my-proj",
+                "global",
+            ),
+        )
+        assertEquals(
+            "https://aiplatform.eu.rep.googleapis.com/v1beta1/projects/my-proj/locations/eu/publishers/google/models/gemini-helium:countTokens",
+            ProviderUrls.vertexCountTokensUrl(scoped, "gemini-helium"),
+        )
+        assertEquals(
+            "https://aiplatform.eu.rep.googleapis.com/v1beta1/projects/my-proj/locations/eu/publishers/google/models/gemini-lithium:countTokens",
+            ProviderUrls.vertexCountTokensUrl(scoped, "gemini-lithium"),
+        )
+        assertEquals(
             "https://proxy.example.com/vertex/v1beta1/projects/my-proj/locations/us-central1/publishers/google/models/gemini-4-neon:streamGenerateContent?alt=sse",
             ProviderUrls.vertexStreamGenerateContentUrl(
                 baseUrl = "https://proxy.example.com/vertex/v1beta1/",
@@ -91,7 +108,10 @@ class VertexGenerateContentTest {
             ProviderUrls.vertexCountTokensUrl(scoped, "gemini-4-neon", "different-project", "eu")
         }
         assertThrows(IllegalArgumentException::class.java) {
-            ProviderUrls.vertexCountTokensUrl(scoped, "gemini-2.5-flash")
+            ProviderUrls.vertexCountTokensUrl(scoped, "../other/model")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ProviderUrls.vertexCountTokensUrl(scoped, "gemini/bad")
         }
         assertThrows(IllegalArgumentException::class.java) {
             ProviderUrls.vertexCountTokensUrl("http://proxy.example.com/v1beta1", "gemini-4-neon")
@@ -99,7 +119,7 @@ class VertexGenerateContentTest {
     }
 
     @Test
-    fun vertexPresetsOfferOnlyGemini4InTheConfiguredLocation() {
+    fun vertexPresetsOfferRecommendedModelsInTheConfiguredLocation() {
         val provider = GeminiProviderSetting(
             id = "vertex",
             name = "Vertex AI",
@@ -108,14 +128,17 @@ class VertexGenerateContentTest {
             vertexProject = "my-proj",
         )
         assertEquals(
-            setOf("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon"),
+            setOf("gemini-helium", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon"),
             OfficialModelCatalog.modelsForProvider(provider).map { it.modelId }.toSet(),
         )
-        assertEquals(
-            listOf("gemini-4-argon"),
-            OfficialModelCatalog.modelsForProvider(provider.copy(vertexLocation = "europe-west2")).map { it.modelId },
-        )
+        assertTrue(OfficialModelCatalog.modelsForProvider(provider.copy(vertexLocation = "europe-west2")).isEmpty())
         assertTrue(OfficialModelCatalog.modelsForProvider(provider.copy(vertexLocation = "us-central1")).isEmpty())
+        assertEquals(
+            setOf("gemini-helium", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon"),
+            OfficialModelCatalog.modelsForProvider(
+                provider.copy(baseUrl = "https://proxy.example.com/v1beta1", vertexLocation = "us-central1"),
+            ).map { it.modelId }.toSet(),
+        )
     }
 
     @Test
@@ -187,13 +210,47 @@ class VertexGenerateContentTest {
         val compactionBody = VertexGenerateContentRequest.build(cfg, messages, tools, ProviderRequestPurpose.COMPACTION)
         assertEquals("NONE", compactionBody.getJSONObject("toolConfig").getJSONObject("functionCallingConfig").getString("mode"))
 
-        for (effort in listOf(ReasoningEffort.OFF, ReasoningEffort.MINIMAL, ReasoningEffort.MAX)) {
+        for (effort in listOf(ReasoningEffort.OFF, ReasoningEffort.MAX)) {
             assertThrows(IllegalArgumentException::class.java) {
                 VertexGenerateContentRequest.build(cfg.copy(reasoningEffort = effort), messages, tools)
             }
         }
-        assertThrows(IllegalArgumentException::class.java) {
-            VertexGenerateContentRequest.build(cfg.copy(model = "gemini-4-carbon"), messages, tools)
+
+        val heliumCaps = requireNotNull(GeminiModelCapabilities.reasoningCapabilities("gemini-helium"))
+        val heliumCfg = cfg.copy(model = "gemini-helium", reasoningCapabilities = heliumCaps)
+        val heliumMinimal = VertexGenerateContentRequest.build(
+            heliumCfg.copy(reasoningEffort = ReasoningEffort.MINIMAL),
+            messages,
+            tools,
+        )
+        assertEquals(
+            "MINIMAL",
+            heliumMinimal.getJSONObject("generationConfig").getJSONObject("thinkingConfig").getString("thinkingLevel"),
+        )
+        val heliumXHigh = VertexGenerateContentRequest.build(
+            heliumCfg.copy(reasoningEffort = ReasoningEffort.XHIGH),
+            messages,
+            tools,
+        )
+        assertEquals(
+            "XHIGH",
+            heliumXHigh.getJSONObject("generationConfig").getJSONObject("thinkingConfig").getString("thinkingLevel"),
+        )
+
+        // 未知新模型按协议档位集合校验，不因未收录在本地白名单而被拦截。
+        val futureBody = VertexGenerateContentRequest.build(
+            cfg.copy(model = "gemini-lithium", reasoningCapabilities = null, reasoningEffort = ReasoningEffort.MEDIUM),
+            messages,
+            tools,
+        )
+        assertEquals(
+            "MEDIUM",
+            futureBody.getJSONObject("generationConfig").getJSONObject("thinkingConfig").getString("thinkingLevel"),
+        )
+        for (effort in listOf(ReasoningEffort.OFF, ReasoningEffort.MAX)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                VertexGenerateContentRequest.build(heliumCfg.copy(reasoningEffort = effort), messages, tools)
+            }
         }
     }
 
@@ -258,7 +315,7 @@ class VertexGenerateContentTest {
     }
 
     @Test
-    fun agentLoopAttachesImagesToTheirCallsForOnlyTheNextRequest() {
+    fun agentLoopRetainsToolImagesAcrossRoundsEvenWhenProviderReusesCallId() {
         val sent = mutableListOf<JSONArray>()
         val cfg = config().copy(hostedWebSearchEnabled = true)
         val provider = object : AgentProviderClient by VertexGenerateContentProvider {
@@ -307,7 +364,8 @@ class VertexGenerateContentTest {
         val firstBatch = responseParts(sent[1], 2)
         assertEquals(listOf("a", "b"), firstBatch.map { it.getString("id") })
         assertEquals(listOf("AA==", "AQ=="), firstBatch.map(::imageData))
-        assertTrue(responseParts(sent[2], 2).none { it.has("parts") })
+        // 前轮工具截图按 append-only 保留以维持前缀缓存，且后续轮复用 id="a" 时不覆盖首轮截图
+        assertEquals(listOf("AA==", "AQ=="), responseParts(sent[2], 2).map(::imageData))
         assertEquals("AQ==", imageData(responseParts(sent[2], 4).single()))
         assertEquals("已完成", result.content)
         val transcript = AgentConversationCodec.encodeTranscriptForStorage(result.transcript)
@@ -396,7 +454,7 @@ class VertexGenerateContentTest {
         assertFalse(round2SteerParts.getJSONObject(0).has("functionResponse"))
         assertTrue(round2SteerParts.getJSONObject(0).getString("text").contains("改成只分析第二个结果"))
 
-        // Round 3（多轮续接 + 单工具调用 + 第二次 steering）：前轮图片已摘除，本轮工具与 steering 各自独立。
+        // Round 3（多轮续接 + 单工具调用 + 第二次 steering）：前轮图片按 append-only 保留，本轮工具与 steering 各自独立。
         val round3 = sent[2]
         assertEquals(7, round3.length())
         assertEquals(
@@ -404,8 +462,16 @@ class VertexGenerateContentTest {
             (0 until round3.length()).map { round3.getJSONObject(it).getString("role") },
         )
         val round3FirstBatch = round3.getJSONObject(2).getJSONArray("parts")
-        assertFalse(round3FirstBatch.getJSONObject(0).getJSONObject("functionResponse").has("parts"))
-        assertFalse(round3FirstBatch.getJSONObject(1).getJSONObject("functionResponse").has("parts"))
+        assertEquals(
+            "AA==",
+            round3FirstBatch.getJSONObject(0).getJSONObject("functionResponse").getJSONArray("parts").getJSONObject(0)
+                .getJSONObject("inlineData").getString("data"),
+        )
+        assertEquals(
+            "AQ==",
+            round3FirstBatch.getJSONObject(1).getJSONObject("functionResponse").getJSONArray("parts").getJSONObject(0)
+                .getJSONObject("inlineData").getString("data"),
+        )
         assertTrue(round3.getJSONObject(3).getJSONArray("parts").getJSONObject(0).getString("text").contains("改成只分析第二个结果"))
 
         val round3SingleResp = round3.getJSONObject(5).getJSONArray("parts").getJSONObject(0).getJSONObject("functionResponse")

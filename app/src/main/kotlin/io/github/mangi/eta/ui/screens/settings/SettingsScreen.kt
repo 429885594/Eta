@@ -27,9 +27,15 @@ import io.github.mangi.eta.EtaApp
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.accessibility.AccessibilityProtectionClient
 import io.github.mangi.eta.agent.accessibility.AgentAccessibilityService
+import io.github.mangi.eta.agent.voice.AssistantControlClient
 import io.github.mangi.eta.agent.voice.AssistantRoleHelper
 import io.github.mangi.eta.config.PowerAssistantTarget
 import io.github.mangi.eta.config.Prefs
+import io.github.mangi.eta.data.datastore.SettingsDataStore
+import io.github.mangi.eta.data.mind.MindMarkdownStructuredCodec
+import io.github.mangi.eta.data.mind.MindSettings
+import io.github.mangi.eta.data.mind.MindVaultRepository
+import io.github.mangi.eta.data.mind.MindVolume
 import io.github.mangi.eta.data.model.ReasoningEffort
 import io.github.mangi.eta.data.model.StartupConversationMode
 import io.github.mangi.eta.data.model.enabledModel
@@ -73,6 +79,7 @@ private fun SettingsGroupCard(content: @Composable () -> Unit) {
 private data class SettingsSystemStatus(
     val accessibilityGranted: Boolean = false,
     val accessibilityProtectionEnabled: Boolean = false,
+    val activeFocusCount: Int = 0,
 )
 
 @Volatile
@@ -90,12 +97,14 @@ internal fun SettingsScreen(
     onNavigate: (AppRoute) -> Unit,
     onBack: () -> Unit,
     selectedRoute: AppRoute? = null,
+    onRunOnboarding: (() -> Unit)? = null,
 ) {
     SettingsPageContent(
         context = context,
         selectedRoute = selectedRoute,
         onNavigate = onNavigate,
         onBack = onBack,
+        onRunOnboarding = onRunOnboarding,
     )
 }
 
@@ -105,6 +114,7 @@ private fun SettingsPageContent(
     selectedRoute: AppRoute?,
     onNavigate: (AppRoute) -> Unit,
     onBack: () -> Unit,
+    onRunOnboarding: (() -> Unit)? = null,
 ) {
     val coroutineScope = rememberCoroutineScope()
     val enhancementHistory = remember(context.applicationContext) { EnhancementSettingsHistory(context) }
@@ -168,6 +178,21 @@ private fun SettingsPageContent(
         .collectAsStateWithLifecycle(initialValue = initialModelId)
     val startupConversationMode by RuntimeConfigRepository.startupConversationModeFlow()
         .collectAsStateWithLifecycle(initialValue = initialStartupMode)
+    remember(context.applicationContext) {
+        SettingsDataStore.init(context.applicationContext)
+        true
+    }
+    val mindSettings by SettingsDataStore.mindSettingsFlow()
+        .collectAsStateWithLifecycle(initialValue = MindSettings())
+    val memoryEnabled by SettingsDataStore.memoryEnabledFlow()
+        .collectAsStateWithLifecycle(initialValue = true)
+    val mindEntryBadge: String? = when {
+        !mindSettings.enabled && !memoryEnabled ->
+            stringResource(R.string.mind_settings_summary_disabled)
+        mindSettings.enabled && systemStatus.activeFocusCount > 0 ->
+            stringResource(R.string.mind_settings_badge_tracking, systemStatus.activeFocusCount)
+        else -> null
+    }
     val startupConversationModes = StartupConversationMode.entries
     val startupConversationItems = listOf(
         stringResource(R.string.settings_startup_conversation_new),
@@ -270,9 +295,18 @@ private fun SettingsPageContent(
     val refreshSystemStatuses: () -> Unit = {
         coroutineScope.launch {
             val snapshot = withContext(Dispatchers.IO) {
+                val activeFocusCount = runCatching {
+                    val focusSnap = MindVaultRepository.snapshot(context, MindVolume.FOCUS)
+                    MindMarkdownStructuredCodec.parse(focusSnap.content)
+                        .findSection(MindMarkdownStructuredCodec.FOCUS_SECTION_ACTIVE)
+                        ?.items
+                        ?.size
+                        ?: 0
+                }.getOrDefault(0)
                 SettingsSystemStatus(
                     accessibilityGranted = isAgentAccessibilityEnabled(context),
                     accessibilityProtectionEnabled = AccessibilityProtectionClient.isEnabled(context),
+                    activeFocusCount = activeFocusCount,
                 )
             }
             cachedSettingsSystemStatus = snapshot
@@ -346,6 +380,13 @@ private fun SettingsPageContent(
             ) {
                 powerAssistantTarget = target
                 enhancementHistory.recordCommittedTarget(target)
+                val autoConfigDefault = Prefs.Keys.BOOLEAN_DEFAULTS
+                    .getValue(Prefs.Keys.ASSISTANT_AUTO_CONFIG)
+                AssistantControlClient.syncSelection(
+                    context = context,
+                    target = target,
+                    autoConfig = targetPrefs.getBoolean(Prefs.Keys.ASSISTANT_AUTO_CONFIG, autoConfigDefault),
+                )
             } else {
                 Toast.makeText(
                     context.applicationContext,
@@ -471,7 +512,17 @@ private fun SettingsPageContent(
                     holdDownState = selectedRoute.matchesSettingsEntry(AppRoute.ConversationTitleSettings),
                 )
                 ArrowPreference(
-                    title = stringResource(R.string.ui_memory_b55ff5),
+                    title = stringResource(R.string.mind_studio_title),
+                    summary = stringResource(R.string.mind_settings_entry_summary),
+                    endActions = {
+                        if (mindEntryBadge != null) {
+                            Text(
+                                text = mindEntryBadge,
+                                fontSize = MiuixTheme.textStyles.body2.fontSize,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                            )
+                        }
+                    },
                     onClick = { onNavigate(AppRoute.Memory) },
                     holdDownState = selectedRoute.matchesSettingsEntry(AppRoute.Memory),
                 )
@@ -618,6 +669,14 @@ private fun SettingsPageContent(
                         title = stringResource(R.string.ui_automatically_set_default_assistant_f86963),
                         summary = stringResource(R.string.settings_auto_default_assistant_summary),
                         key = Prefs.Keys.ASSISTANT_AUTO_CONFIG,
+                        onCommitted = { autoConfig ->
+                            val currentTarget = prefs?.let(Prefs::powerAssistantTarget) ?: powerAssistantTarget
+                            AssistantControlClient.syncSelection(
+                                context = context,
+                                target = currentTarget,
+                                autoConfig = autoConfig,
+                            )
+                        },
                     )
                 }
             }
@@ -705,6 +764,12 @@ private fun SettingsPageContent(
                     title = stringResource(R.string.ui_about_version_title),
                     summary = appVersionSummary,
                 )
+                if (onRunOnboarding != null) {
+                    ArrowPreference(
+                        title = stringResource(R.string.settings_run_onboarding_title),
+                        onClick = onRunOnboarding,
+                    )
+                }
                 ArrowPreference(
                     title = stringResource(R.string.ui_about_update_title),
                     summary = if (checkingUpdate) {
@@ -739,6 +804,7 @@ private fun SwitchPref(
     history: EnhancementSettingsHistory = remember(context.applicationContext) {
         EnhancementSettingsHistory(context)
     },
+    onCommitted: ((Boolean) -> Unit)? = null,
 ) {
     val enabled = prefs != null
     val default = Prefs.Keys.BOOLEAN_DEFAULTS[key] ?: true
@@ -764,6 +830,7 @@ private fun SwitchPref(
                 if (key in Prefs.Keys.LOCAL_AGENT_KEYS) {
                     Prefs.reconcileAgentPreferences(EtaApp.serviceInstance)
                 }
+                onCommitted?.invoke(value)
             } else {
                 Toast.makeText(
                     context.applicationContext,
@@ -862,6 +929,7 @@ private fun AppRoute.settingsMasterEntry(): AppRoute? = when (this) {
     -> AppRoute.ImageGenSettings
 
     AppRoute.LinuxEnvironment,
+    AppRoute.LocalMagpie,
     AppRoute.SharedFolders,
     is AppRoute.LinuxFiles,
     -> AppRoute.LinuxEnvironment

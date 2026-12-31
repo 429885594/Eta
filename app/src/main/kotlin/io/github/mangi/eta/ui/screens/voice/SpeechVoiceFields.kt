@@ -13,9 +13,11 @@ import io.github.mangi.eta.R
 import io.github.mangi.eta.data.model.TtsProvider
 import io.github.mangi.eta.data.provider.SpeechModelCatalog
 import io.github.mangi.eta.data.provider.SpeechVoiceCatalog
-import io.github.mangi.eta.ui.components.GlassSpinnerPreference
 import io.github.mangi.eta.ui.components.SettingsTextField
+import io.github.mangi.eta.ui.components.currentGlassOverlayBackdrop
+import top.yukonga.miuix.kmp.basic.DropdownEntry
 import top.yukonga.miuix.kmp.basic.DropdownItem
+import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 
 @Composable
@@ -36,11 +38,6 @@ internal fun SpeechVoiceSection(store: SpeechSettingsStore) {
     val change: (String) -> Unit = { next ->
         store.edit(SpeechModelCatalog.withVoice(settings, settings.tts, next))
     }
-    val onSelectIndex: (Int) -> Unit = { index ->
-        val preset = presets.getOrNull(index)
-        editingCustom = preset == null
-        if (preset != null) change(preset.id) else if (!custom) change("")
-    }
     val customLabel = stringResource(
         if (settings.tts == TtsProvider.MIMO) R.string.speech_voice_manual else R.string.speech_voice_custom,
     )
@@ -48,16 +45,29 @@ internal fun SpeechVoiceSection(store: SpeechSettingsStore) {
     Column {
         SpeechGroupCard(title = stringResource(R.string.speech_group_voice)) {
             if (presets.isNotEmpty()) {
-                GlassSpinnerPreference(
+                GlassDropdownPreference(
                     title = stringResource(R.string.speech_voice),
-                    items = presets.map { preset ->
-                        DropdownItem(
-                            text = stringResource(preset.name),
-                            summary = preset.summary?.let { stringResource(it) },
-                        )
-                    } + DropdownItem(text = customLabel),
-                    selectedIndex = if (custom) presets.size else presetIndex,
-                    onSelectedIndexChange = onSelectIndex,
+                    backdrop = currentGlassOverlayBackdrop(),
+                    entry = DropdownEntry(
+                        presets.mapIndexed { index, preset ->
+                            DropdownItem(
+                                text = stringResource(preset.name),
+                                summary = preset.summary?.let { stringResource(it) },
+                                selected = !custom && index == presetIndex,
+                                onClick = {
+                                    editingCustom = false
+                                    change(preset.id)
+                                },
+                            )
+                        } + DropdownItem(
+                            text = customLabel,
+                            selected = custom,
+                            onClick = {
+                                editingCustom = true
+                                if (!custom) change("")
+                            },
+                        ),
+                    ),
                 )
             }
             AnimatedVisibility(visible = custom) {
@@ -89,6 +99,10 @@ private fun voiceNoteText(provider: TtsProvider, modelId: String, voiceGroup: St
         modelId.ifBlank { SpeechModelCatalog.DEFAULT_QWEN_TTS_MODEL },
     )
     TtsProvider.DOUBAO -> when (voiceGroup) {
+        SpeechVoiceCatalog.GROUP_DOUBAO_V3 -> stringResource(
+            R.string.speech_doubao_v3_voice_note,
+            modelId.ifBlank { SpeechModelCatalog.DOUBAO_TTS_3_MODEL_ID },
+        )
         SpeechVoiceCatalog.GROUP_DOUBAO_ICL -> stringResource(
             R.string.speech_doubao_icl_voice_note,
             modelId.ifBlank { SpeechModelCatalog.DOUBAO_TTS_ICL_2_RESOURCE_ID },

@@ -3,6 +3,7 @@ package io.github.mangi.eta.agent.tool
 import android.content.Context
 import android.view.Display
 import io.github.mangi.eta.EtaApp
+import io.github.mangi.eta.agent.appfunctions.AppFunctionsTool
 import io.github.mangi.eta.agent.browser.AgentBrowserSession
 import io.github.mangi.eta.agent.context.PersonalSearchTools
 import io.github.mangi.eta.agent.device.BoundedRootCommandExecutor
@@ -13,8 +14,10 @@ import io.github.mangi.eta.agent.device.LocalNetworkPermission
 import io.github.mangi.eta.agent.device.RootAccess
 import io.github.mangi.eta.agent.device.RootShellDeviceController
 import io.github.mangi.eta.agent.media.ModelImageBudget
+import io.github.mangi.eta.agent.mind.MindToolsExecutor
 import io.github.mangi.eta.agent.model.AgentScreenObservationContract
 import io.github.mangi.eta.agent.model.catalog.AgentFileToolCatalog
+import io.github.mangi.eta.agent.model.catalog.AgentMindToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentPhoneToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentTerminalToolCatalog
 import io.github.mangi.eta.agent.model.provider.AgentHttpClient
@@ -123,6 +126,11 @@ internal class AgentLocalTools(
         supportsImageInput = supportsImageInput,
     )
     private val rootCommandExecutor = BoundedRootCommandExecutor(logger, rootAvailable = rootAvailable)
+    private val appFunctionsTool = AppFunctionsTool(
+        context = context,
+        root = rootCommandExecutor,
+        rootAvailable = rootAvailable,
+    )
     private val structuredDeviceTools = AgentStructuredDeviceTools(
         context = context,
         logger = logger,
@@ -188,6 +196,11 @@ internal class AgentLocalTools(
         pendingSkillConflict = pendingSkillConflict,
         isClosed = closed::get,
     )
+    private val mindTools = MindToolsExecutor(
+        context = context,
+        memoryToolsEnabled = memoryToolsEnabled,
+        writable = memoryWritable,
+    )
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
@@ -196,6 +209,7 @@ internal class AgentLocalTools(
         webTools.close()
         terminalController.interruptAll()
         deviceController.close()
+        appFunctionsTool.close()
         rootCommandExecutor.close()
         skillTools.close()
         guiControl?.close()
@@ -276,7 +290,11 @@ internal class AgentLocalTools(
                 "search_apps" -> textResult(appLaunchTools.searchApps(args))
                 "launch_app" -> {
                     guiTools.clearObservation()
-                    textResult(appLaunchTools.launchApp(args))
+                    guiTools.afterTransition(
+                        raw = appLaunchTools.launchApp(args),
+                        generation = guiGeneration,
+                        requireWindowObserved = true,
+                    )
                 }
                 "present_to_user" -> {
                     guiTools.clearObservation()
@@ -284,7 +302,22 @@ internal class AgentLocalTools(
                 }
                 "open_uri" -> {
                     guiTools.clearObservation()
-                    textResult(appLaunchTools.openUri(args))
+                    guiTools.afterTransition(
+                        raw = appLaunchTools.openUri(args),
+                        generation = guiGeneration,
+                    )
+                }
+                AppFunctionsTool.TOOL_NAME -> {
+                    val action = args.optString("action").trim().lowercase(Locale.ROOT)
+                    when {
+                        action == "list" && !deviceDirectToolsEnabled() ->
+                            textResult(errorResult("DEVICE_DIRECT_TOOLS_DISABLED", "请先启用设备直达工具"))
+                        action == "execute" && !deviceSensitiveActionToolsEnabled() ->
+                            textResult(errorResult("DEVICE_SENSITIVE_ACTION_TOOLS_DISABLED", "请先允许敏感设备操作"))
+                        !deviceDirectToolsEnabled() && !deviceSensitiveActionToolsEnabled() ->
+                            textResult(errorResult("DEVICE_DIRECT_TOOLS_DISABLED", "请先启用设备工具权限"))
+                        else -> textResult(appFunctionsTool.executeTool(args))
+                    }
                 }
                 "browser_use" -> browserUse(args, toolCall.id)
                 "web_search", "fetch_url" -> {
@@ -297,31 +330,32 @@ internal class AgentLocalTools(
                     guiControl?.release()
                     textResult(JSONObject().put("ok", true).put("tool", "release_gui").toString())
                 }
-                "tap" -> guiTools.afterAction(guiTools.tap(args))
-                "tap_area" -> guiTools.afterAction(guiTools.tapArea(args))
-                "tap_element" -> guiTools.afterAction(guiTools.tapElement(args))
-                "long_press" -> guiTools.afterAction(guiTools.longPress(args))
-                "long_press_element" -> guiTools.afterAction(guiTools.longPressElement(args))
-                "swipe" -> guiTools.afterAction(guiTools.swipe(args))
-                "scroll" -> guiTools.afterAction(guiTools.scroll(args))
-                "scroll_element" -> guiTools.afterAction(guiTools.scrollElement(args))
-                "type_text" -> guiTools.afterAction(guiTools.typeText(args))
+                "tap" -> guiTools.afterAction(guiTools.tap(args), guiGeneration)
+                "tap_area" -> guiTools.afterAction(guiTools.tapArea(args), guiGeneration)
+                "tap_element" -> guiTools.afterAction(guiTools.tapElement(args), guiGeneration)
+                "long_press" -> guiTools.afterAction(guiTools.longPress(args), guiGeneration)
+                "long_press_element" -> guiTools.afterAction(guiTools.longPressElement(args), guiGeneration)
+                "swipe" -> guiTools.afterAction(guiTools.swipe(args), guiGeneration)
+                "scroll" -> guiTools.afterAction(guiTools.scroll(args), guiGeneration)
+                "scroll_element" -> guiTools.afterAction(guiTools.scrollElement(args), guiGeneration)
+                "type_text" -> guiTools.afterAction(guiTools.typeText(args), guiGeneration)
                 // 旧会话或旧入口仍可能请求这些工具名；保留执行路径，但不再出现在模型目录里。
-                "input_text" -> guiTools.afterAction(guiTools.inputText(args))
-                "replace_text" -> guiTools.afterAction(guiTools.replaceText(args))
-                "clear_text" -> guiTools.afterAction(guiTools.clearText(args))
+                "input_text" -> guiTools.afterAction(guiTools.inputText(args), guiGeneration)
+                "replace_text" -> guiTools.afterAction(guiTools.replaceText(args), guiGeneration)
+                "clear_text" -> guiTools.afterAction(guiTools.clearText(args), guiGeneration)
                 "set_clipboard" -> textResult(guiTools.setClipboard(args))
                 "get_clipboard" -> textResult(guiTools.getClipboard())
-                "paste_text" -> guiTools.afterAction(guiTools.pasteText(args))
-                "press_key" -> guiTools.afterAction(guiTools.pressKey(args))
-                "wait" -> textResult(guiTools.waitMs(args))
-                "wait_for_text" -> textResult(guiTools.waitForText(args))
-                "wait_for_package" -> textResult(guiTools.waitForPackage(args))
+                "paste_text" -> guiTools.afterAction(guiTools.pasteText(args), guiGeneration)
+                "press_key" -> guiTools.afterAction(guiTools.pressKey(args), guiGeneration)
+                "wait" -> guiTools.afterAction(guiTools.waitMs(args), guiGeneration)
+                "wait_for_text" -> guiTools.afterAction(guiTools.waitForText(args), guiGeneration)
+                "wait_for_package" -> guiTools.afterAction(guiTools.waitForPackage(args), guiGeneration)
                 "open_system_panel" -> textResult(guiTools.openSystemPanel(args))
                 in DEVICE_TOOL_NAMES ->
                     structuredDeviceTools.execute(effectiveName, args)
                         ?: textResult(errorResult("UNKNOWN_TOOL", "未知设备工具"))
                 "read_image" -> fileVisionTool { imageTools.readImage(args) }
+                "show_image" -> fileVisionTool { imageTools.showImage(args) }
                 in AgentTerminalToolCatalog.names -> textResult(
                     terminalTool {
                         if (effectiveName == "terminal" && args.optString("action").equals("check_root", ignoreCase = true)) {
@@ -334,6 +368,7 @@ internal class AgentLocalTools(
                 in AgentFileToolCatalog.names -> terminalToolResult { terminalController.fileToolResult(effectiveName, args) }
                 "memory_get" -> textResult(memoryGet(args))
                 "memory_write" -> textResult(memoryWrite(args))
+                in AgentMindToolCatalog.names -> textResult(mindTools.execute(effectiveName, args))
                 "skills_list" -> textResult(skillTools.list(args))
                 "skills_read" -> textResult(skillTools.read(args))
                 "skills_read_resource" -> textResult(skillTools.readResource(args))
@@ -420,7 +455,7 @@ internal class AgentLocalTools(
     }
 
     private fun memoryToolPermissionError(toolName: String): AgentModelClient.ToolResult? {
-        if (toolName == "memory_write" && !memoryWritable) {
+        if ((toolName == "memory_write" || toolName in AgentMindToolCatalog.writeNames) && !memoryWritable) {
             return AgentModelClient.ToolResult(
                 content = errorResult("REAL_MEMORY_READ_ONLY", "角色会话的现实记忆只读；剧情请使用角色记忆工具"),
             )
@@ -609,6 +644,6 @@ internal class AgentLocalTools(
         val DEVICE_TOOL_NAMES =
             DEVICE_DIRECT_TOOL_NAMES + DEVICE_SENSITIVE_READ_TOOL_NAMES +
                 DEVICE_SENSITIVE_ACTION_TOOL_NAMES
-        val MEMORY_TOOL_NAMES = setOf("memory_get", "memory_write")
+        val MEMORY_TOOL_NAMES = setOf("memory_get", "memory_write") + AgentMindToolCatalog.names
     }
 }
