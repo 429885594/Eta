@@ -97,6 +97,7 @@
   <string name="terminal_console_mode">控制台模式</string>
   <string name="terminal_block_mode">簡潔模式</string>
   <string name="terminal_key_paste">貼上</string>
+  <string name="terminal_open_link">開啟連結</string>
   <string name="terminal_keyboard_show">顯示鍵盤</string>
   <string name="terminal_keyboard_hide">收起鍵盤</string>
   <string name="terminal_key_left">左</string>
@@ -118,6 +119,8 @@
   <string name="terminal_daemon_view_logs">日誌</string>
   <string name="terminal_daemon_hide_logs">收合日誌</string>
   <string name="terminal_daemon_logs_empty">暫無日誌輸出</string>
+  <string name="terminal_daemon_remove">移除紀錄</string>
+  <string name="terminal_daemon_clear_finished">清理已結束</string>
   <string name="terminal_sessions">工作階段</string>
   <string name="terminal_session_empty">尚無工作階段</string>
   <string name="terminal_new_session">新增工作階段</string>
@@ -1160,6 +1163,8 @@
   <string name="chat_send">傳送</string>
   <string name="chat_reasoning_effort">思考強度，目前為 %1$s</string>
   <string name="status_unsupported">不支援</string>
+  <string name="attachment_camera">拍照</string>
+  <string name="attachment_camera_unavailable">找不到可用的相機應用程式</string>
   <string name="attachment_image">圖片</string>
   <string name="attachment_file">檔案</string>
   <string name="attachment_folder">資料夾</string>
